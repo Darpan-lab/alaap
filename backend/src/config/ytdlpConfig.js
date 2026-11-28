@@ -9,11 +9,9 @@ const __dirname = path.dirname(__filename);
 const backendDir = path.resolve(__dirname, '../../');
 
 const DEFAULT_CONFIG_FILENAME = 'ytdlp-config.json';
-const DEFAULT_COOKIES_FILENAME = 'yt-dlp-cookies.txt';
 
 const DEFAULT_CONFIG = {
   ytdlpBinary: 'yt-dlp',
-  cookiesFile: DEFAULT_COOKIES_FILENAME,
   defaultArgs: [
     '-f', 'bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b',
     '--remux-video', 'mp4',
@@ -25,12 +23,11 @@ const DEFAULT_CONFIG = {
       domains: ['youtube.com', 'youtu.be', 'www.youtube.com', 'm.youtube.com'],
       patterns: ['^[a-zA-Z0-9_-]{11}$'],
       args: [
-        '--js-runtime', 'node',
-        '--cookies', '{cookies_file}'
+        '--js-runtimes', 'deno'
       ]
     },
     {
-      name: 'Default / Other Platforms',
+      name: 'Default Fallback',
       domains: ['*'],
       args: []
     }
@@ -52,15 +49,147 @@ export function getConfigFilepath() {
 }
 
 /**
- * Gets the path to the cookies file from ENV or config or default
+ * Validates parsed ytdlp-config.json content
  */
-export function getCookiesFilepath(configCookiesFile) {
-  const envPath = process.env.YTDLP_COOKIES_FILE;
-  if (envPath) {
-    return path.isAbsolute(envPath) ? envPath : path.join(backendDir, envPath);
+export function validateYtdlpConfig(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'Configuration must be a JSON object.';
   }
-  const relOrAbs = configCookiesFile || DEFAULT_COOKIES_FILENAME;
-  return path.isAbsolute(relOrAbs) ? relOrAbs : path.join(backendDir, relOrAbs);
+
+  if (parsed.ytdlpBinary !== undefined && (typeof parsed.ytdlpBinary !== 'string' || !parsed.ytdlpBinary.trim())) {
+    return '"ytdlpBinary" must be a non-empty string.';
+  }
+
+  if (parsed.defaultArgs !== undefined) {
+    if (!Array.isArray(parsed.defaultArgs) || !parsed.defaultArgs.every(a => typeof a === 'string')) {
+      return '"defaultArgs" must be an array of strings.';
+    }
+  }
+
+  if (parsed.rules !== undefined) {
+    if (!Array.isArray(parsed.rules)) {
+      return '"rules" must be an array of rule objects.';
+    }
+
+    for (let i = 0; i < parsed.rules.length; i++) {
+      const rule = parsed.rules[i];
+      if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+        return `Rule at index ${i} must be an object.`;
+      }
+      const label = rule.name ? `"${rule.name}"` : `at index ${i}`;
+
+      if (rule.domains !== undefined && (!Array.isArray(rule.domains) || !rule.domains.every(d => typeof d === 'string'))) {
+        return `Rule ${label}: "domains" must be an array of strings.`;
+      }
+
+      if (rule.patterns !== undefined) {
+        if (!Array.isArray(rule.patterns) || !rule.patterns.every(p => typeof p === 'string')) {
+          return `Rule ${label}: "patterns" must be an array of regex strings.`;
+        }
+        for (const pat of rule.patterns) {
+          try {
+            new RegExp(pat);
+          } catch (e) {
+            return `Rule ${label}: invalid regex pattern "${pat}" (${e.message}).`;
+          }
+        }
+      }
+
+      if (rule.args !== undefined && (!Array.isArray(rule.args) || !rule.args.every(a => typeof a === 'string'))) {
+        return `Rule ${label}: "args" must be an array of strings.`;
+      }
+
+      if (rule.titleArgs !== undefined && (!Array.isArray(rule.titleArgs) || !rule.titleArgs.every(a => typeof a === 'string'))) {
+        return `Rule ${label}: "titleArgs" must be an array of strings.`;
+      }
+
+      if (rule.defaultArgs !== undefined && (!Array.isArray(rule.defaultArgs) || !rule.defaultArgs.every(a => typeof a === 'string'))) {
+        return `Rule ${label}: "defaultArgs" must be an array of strings.`;
+      }
+
+      if (
+        rule.commandFormat !== undefined &&
+        typeof rule.commandFormat !== 'string' &&
+        !(Array.isArray(rule.commandFormat) && rule.commandFormat.every(t => typeof t === 'string'))
+      ) {
+        return `Rule ${label}: "commandFormat" must be a string or an array of strings.`;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Ensures config file exists and returns its raw text + metadata for live editing
+ */
+export function readRawYtdlpConfig() {
+  const configFilepath = getConfigFilepath();
+
+  if (!fs.existsSync(configFilepath)) {
+    const defaultContent = JSON.stringify(DEFAULT_CONFIG, null, 2) + '\n';
+    fs.writeFileSync(configFilepath, defaultContent, 'utf8');
+    const stats = fs.statSync(configFilepath);
+    cachedConfig = { ...DEFAULT_CONFIG };
+    cachedMtime = stats.mtimeMs;
+    return {
+      content: defaultContent,
+      filePath: configFilepath,
+      filename: path.basename(configFilepath),
+      lastModified: stats.mtime.toISOString()
+    };
+  }
+
+  const stats = fs.statSync(configFilepath);
+  const content = fs.readFileSync(configFilepath, 'utf8');
+  return {
+    content,
+    filePath: configFilepath,
+    filename: path.basename(configFilepath),
+    lastModified: stats.mtime.toISOString()
+  };
+}
+
+/**
+ * Validates, writes, and immediately reloads ytdlp-config.json in memory
+ */
+export function saveYtdlpConfig(rawContent) {
+  if (typeof rawContent !== 'string' || !rawContent.trim()) {
+    throw new Error('Configuration content cannot be empty.');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawContent);
+  } catch (err) {
+    throw new Error(`Invalid JSON syntax: ${err.message}`);
+  }
+
+  const validationError = validateYtdlpConfig(parsed);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
+  const configFilepath = getConfigFilepath();
+  const formattedContent = JSON.stringify(parsed, null, 2) + '\n';
+  fs.writeFileSync(configFilepath, formattedContent, 'utf8');
+
+  const stats = fs.statSync(configFilepath);
+  cachedConfig = {
+    ...DEFAULT_CONFIG,
+    ...parsed,
+    rules: Array.isArray(parsed.rules) ? parsed.rules : DEFAULT_CONFIG.rules,
+    defaultArgs: Array.isArray(parsed.defaultArgs) ? parsed.defaultArgs : DEFAULT_CONFIG.defaultArgs
+  };
+  cachedMtime = stats.mtimeMs;
+
+  return {
+    content: formattedContent,
+    config: cachedConfig,
+    filePath: configFilepath,
+    filename: path.basename(configFilepath),
+    lastModified: stats.mtime.toISOString()
+  };
 }
 
 /**
@@ -72,7 +201,7 @@ export function loadYtdlpConfig() {
 
   if (!fs.existsSync(configFilepath)) {
     try {
-      fs.writeFileSync(configFilepath, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf8');
+      fs.writeFileSync(configFilepath, JSON.stringify(DEFAULT_CONFIG, null, 2) + '\n', 'utf8');
       console.log(`[yt-dlp config] Created default config file at: ${configFilepath}`);
     } catch (err) {
       console.error(`[yt-dlp config] Failed to write default config file:`, err);
@@ -89,7 +218,7 @@ export function loadYtdlpConfig() {
 
     const raw = fs.readFileSync(configFilepath, 'utf8');
     const parsed = JSON.parse(raw);
-    
+
     cachedConfig = {
       ...DEFAULT_CONFIG,
       ...parsed,
@@ -167,43 +296,11 @@ export function getMatchingRule(url, config) {
 }
 
 /**
- * Resolves rule arguments (replacing placeholders like {cookies_file})
+ * Resolves rule arguments into clean string tokens
  */
-function resolveRuleArgs(rawArgs, cookiesFilepath) {
+function resolveRuleArgs(rawArgs) {
   if (!Array.isArray(rawArgs)) return [];
-  const resolved = [];
-  const cookiesExist = fs.existsSync(cookiesFilepath);
-
-  for (let i = 0; i < rawArgs.length; i++) {
-    const arg = rawArgs[i];
-    
-    // Handle pair '--cookies', '{cookies_file}'
-    if (arg === '--cookies' && i + 1 < rawArgs.length && rawArgs[i + 1] === '{cookies_file}') {
-      if (cookiesExist) {
-        resolved.push('--cookies', cookiesFilepath);
-      } else {
-        console.log(`[yt-dlp config] Cookies file not found at ${cookiesFilepath}, skipping --cookies flag.`);
-      }
-      i++;
-      continue;
-    }
-
-    if (typeof arg === 'string') {
-      if (arg.includes('{cookies_file}')) {
-        if (cookiesExist) {
-          resolved.push(arg.replace('{cookies_file}', cookiesFilepath));
-        } else {
-          console.log(`[yt-dlp config] Cookies file not found at ${cookiesFilepath}, omitting argument ${arg}.`);
-        }
-      } else {
-        resolved.push(arg);
-      }
-    } else {
-      resolved.push(arg);
-    }
-  }
-
-  return resolved;
+  return rawArgs.filter(arg => arg !== null && arg !== undefined && arg !== '').map(String);
 }
 
 /**
@@ -223,15 +320,14 @@ function parseFormatString(formatStr, replacements) {
  */
 export function getYtdlpTitleArgs(url) {
   const config = loadYtdlpConfig();
-  const cookiesFilepath = getCookiesFilepath(config.cookiesFile);
   const matchingRule = getMatchingRule(url, config);
 
   const args = [];
   if (matchingRule) {
     if (matchingRule.titleArgs && Array.isArray(matchingRule.titleArgs)) {
-      args.push(...resolveRuleArgs(matchingRule.titleArgs, cookiesFilepath));
+      args.push(...resolveRuleArgs(matchingRule.titleArgs));
     } else if (matchingRule.args && Array.isArray(matchingRule.args)) {
-      args.push(...resolveRuleArgs(matchingRule.args, cookiesFilepath));
+      args.push(...resolveRuleArgs(matchingRule.args));
     }
   }
 
@@ -244,11 +340,10 @@ export function getYtdlpTitleArgs(url) {
  */
 export function getYtdlpDownloadArgs(url, outputFilePath) {
   const config = loadYtdlpConfig();
-  const cookiesFilepath = getCookiesFilepath(config.cookiesFile);
   const matchingRule = getMatchingRule(url, config);
 
-  let defaultArgs = (matchingRule && Array.isArray(matchingRule.defaultArgs)) 
-    ? matchingRule.defaultArgs 
+  let defaultArgs = (matchingRule && Array.isArray(matchingRule.defaultArgs))
+    ? matchingRule.defaultArgs
     : (config.defaultArgs || DEFAULT_CONFIG.defaultArgs);
   if (process.env.YTDLP_DEFAULT_ARGS) {
     defaultArgs = process.env.YTDLP_DEFAULT_ARGS.trim().split(/\s+/);
@@ -256,11 +351,10 @@ export function getYtdlpDownloadArgs(url, outputFilePath) {
 
   // If matching rule specifies a custom commandFormat (array or string)
   if (matchingRule && matchingRule.commandFormat) {
-    const resolvedRuleArgs = resolveRuleArgs(matchingRule.args || [], cookiesFilepath);
+    const resolvedRuleArgs = resolveRuleArgs(matchingRule.args || []);
     const replacements = {
       default_args: defaultArgs,
       rule_args: resolvedRuleArgs,
-      cookies_file: fs.existsSync(cookiesFilepath) ? cookiesFilepath : '',
       output: outputFilePath,
       url: url
     };
@@ -271,7 +365,6 @@ export function getYtdlpDownloadArgs(url, outputFilePath) {
         if (token === '{rule_args}') return resolvedRuleArgs;
         if (token === '{output}') return outputFilePath;
         if (token === '{url}') return url;
-        if (token === '{cookies_file}') return fs.existsSync(cookiesFilepath) ? cookiesFilepath : '';
         return token;
       });
     } else if (typeof matchingRule.commandFormat === 'string') {
@@ -282,7 +375,7 @@ export function getYtdlpDownloadArgs(url, outputFilePath) {
   const args = [...defaultArgs, '-o', outputFilePath];
 
   if (matchingRule && matchingRule.args) {
-    const resolvedRuleArgs = resolveRuleArgs(matchingRule.args, cookiesFilepath);
+    const resolvedRuleArgs = resolveRuleArgs(matchingRule.args);
     args.push(...resolvedRuleArgs);
   }
 

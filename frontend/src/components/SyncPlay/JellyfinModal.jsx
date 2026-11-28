@@ -204,8 +204,8 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
           maxHeight: '750px',
           display: 'flex',
           flexDirection: 'column',
-          background: '#081126',
-          border: '1px solid #16264c',
+          background: '#141415',
+          border: '1px solid rgba(237, 237, 237, 0.08)',
           borderRadius: '20px',
           boxShadow: 'none',
           overflow: 'hidden'
@@ -215,11 +215,11 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
         <div 
           style={{
             padding: '16px 24px',
-            borderBottom: '1px solid #16264c',
+            borderBottom: '1px solid rgba(237, 237, 237, 0.08)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            background: '#09132a'
+            background: '#19191b'
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -228,8 +228,8 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
                 width: '40px',
                 height: '40px',
                 borderRadius: '10px',
-                background: '#0e1c3c',
-                border: '1px solid #1e3366',
+                background: '#1f1f22',
+                border: '1px solid rgba(237, 237, 237, 0.14)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -256,8 +256,8 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
             type="button" 
             onClick={onClose}
             style={{
-              background: '#0b1631',
-              border: '1px solid #16264c',
+              background: '#19191b',
+              border: '1px solid rgba(237, 237, 237, 0.08)',
               color: 'rgba(255, 255, 255, 0.85)',
               width: '34px',
               height: '34px',
@@ -268,8 +268,8 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
               cursor: 'pointer',
               transition: 'all 0.2s'
             }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = '#11224a'; e.currentTarget.style.borderColor = '#1e3366'; e.currentTarget.style.color = '#fff'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = '#0b1631'; e.currentTarget.style.borderColor = '#16264c'; e.currentTarget.style.color = 'rgba(255, 255, 255, 0.85)'; }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = '#232325'; e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.14)'; e.currentTarget.style.color = '#fff'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = '#19191b'; e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.08)'; e.currentTarget.style.color = 'rgba(255, 255, 255, 0.85)'; }}
           >
             <X size={18} />
           </button>
@@ -457,8 +457,8 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
                       flexDirection: 'column',
                       borderRadius: '14px',
                       overflow: 'hidden',
-                      background: '#0a152e',
-                      border: '1px solid #16264c',
+                      background: '#19191b',
+                      border: '1px solid rgba(237, 237, 237, 0.08)',
                       boxShadow: 'none',
                       transition: 'all 0.25s ease',
                       cursor: 'pointer',
@@ -466,13 +466,13 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
                     }}
                     onMouseEnter={(e) => {
                       e.currentTarget.style.transform = 'translateY(-4px)';
-                      e.currentTarget.style.borderColor = '#1e3366';
-                      e.currentTarget.style.background = '#0e1c3c';
+                      e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.14)';
+                      e.currentTarget.style.background = '#1f1f22';
                     }}
                     onMouseLeave={(e) => {
                       e.currentTarget.style.transform = 'translateY(0)';
-                      e.currentTarget.style.borderColor = '#16264c';
-                      e.currentTarget.style.background = '#0a152e';
+                      e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.08)';
+                      e.currentTarget.style.background = '#19191b';
                     }}
                     onClick={() => {
                       if (isFolder) {
@@ -498,7 +498,7 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
                           onError={(e) => { e.currentTarget.style.display = 'none'; }}
                         />
                       ) : (
-                        <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: isSeason ? 'linear-gradient(135deg, rgba(170, 92, 195, 0.25), rgba(15, 23, 42, 0.9))' : 'linear-gradient(135deg, rgba(37, 99, 235, 0.25), rgba(15, 23, 42, 0.8))', color: 'rgba(255,255,255,0.4)', gap: '8px' }}>
+                        <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: isSeason ? 'linear-gradient(135deg, rgba(170, 92, 195, 0.25), rgba(15, 23, 42, 0.9))' : 'linear-gradient(135deg, rgba(13, 148, 136, 0.25), rgba(15, 23, 42, 0.8))', color: 'rgba(255,255,255,0.4)', gap: '8px' }}>
                           {isSeason ? <Tv size={36} style={{ color: '#aa5cc3' }} /> : isSeries ? <Clapperboard size={32} /> : <Film size={32} />}
                           <span style={{ fontSize: '12px', fontWeight: '600', textAlign: 'center', padding: '0 8px', color: '#fff' }}>{item.name}</span>
                         </div>
@@ -509,7 +509,7 @@ export function JellyfinModal({ token, isOpen, onClose, onLoadVideo }) {
                         position: 'absolute',
                         top: '8px',
                         right: '8px',
-                        background: isSeason ? 'linear-gradient(135deg, #aa5cc3, #7b52be)' : isSeries ? 'rgba(14, 165, 233, 0.9)' : 'rgba(37, 99, 235, 0.9)',
+                        background: isSeason ? 'linear-gradient(135deg, #aa5cc3, #7b52be)' : isSeries ? 'rgba(45, 212, 191, 0.9)' : 'rgba(13, 148, 136, 0.9)',
                         color: '#fff',
                         fontSize: '10px',
                         fontWeight: '700',

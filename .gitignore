@@ -57,4 +57,3 @@ backend/uploads/external/*
 !backend/uploads/external/.gitkeep
 tmp/
 temp/
-yt-dlp-cookies.txt

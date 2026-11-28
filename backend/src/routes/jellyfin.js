@@ -401,8 +401,81 @@ router.get('/items', auth, async (req, res) => {
   }
 });
 
+// Helper to safely pipe a Web ReadableStream to Express res without crashing Node on HTTP/2 resets or client aborts
+function pipeWebStreamSafely(webBody, req, res, abortController, label = 'Jellyfin') {
+  if (!webBody) {
+    if (!res.writableEnded) res.end();
+    return;
+  }
+
+  let cleanedUp = false;
+  const nodeStream = Readable.fromWeb(webBody);
+
+  const cleanup = (abortUpstream = false) => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (abortUpstream && abortController && !abortController.signal.aborted) {
+      try {
+        abortController.abort();
+      } catch (e) {}
+    }
+    if (!nodeStream.destroyed) {
+      nodeStream.destroy();
+    }
+  };
+
+  nodeStream.on('error', (err) => {
+    const code = err?.code || err?.cause?.code || '';
+    const isExpectedAbort =
+      err?.name === 'AbortError' ||
+      err?.message === 'terminated' ||
+      code === 'ERR_HTTP2_STREAM_ERROR' ||
+      code === 'UND_ERR_ABORTED' ||
+      code === 'ECONNRESET' ||
+      code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+      req.aborted ||
+      res.destroyed;
+
+    if (!isExpectedAbort) {
+      console.error(`[${label}] Stream error:`, err.message || err);
+    }
+    cleanup(true);
+    if (!res.headersSent) {
+      res.status(502).end();
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+
+  res.on('error', () => {
+    cleanup(true);
+  });
+
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      cleanup(true);
+    }
+  });
+
+  req.on('close', () => {
+    if (!res.writableEnded) {
+      cleanup(true);
+    }
+  });
+
+  nodeStream.pipe(res);
+}
+
 // GET /api/jellyfin/image/:itemId - Proxy Primary/Thumb/Backdrop Poster Image
 router.get('/image/:itemId', async (req, res) => {
+  const abortController = new AbortController();
+  const onReqClose = () => {
+    if (!res.writableEnded && !abortController.signal.aborted) {
+      abortController.abort();
+    }
+  };
+  req.on('close', onReqClose);
+
   try {
     const config = await getJellyfinConfig();
     if (!config.jellyfinUrl) {
@@ -413,7 +486,8 @@ router.get('/image/:itemId', async (req, res) => {
     const { token } = await getJellyfinAuth(config);
     const imgUrl = `${config.jellyfinUrl}/Items/${req.params.itemId}/Images/${type}?fillWidth=400&fillHeight=600&quality=90`;
     const response = await fetch(imgUrl, {
-      headers: makeAuthHeaders(token)
+      headers: makeAuthHeaders(token),
+      signal: abortController.signal
     });
 
     if (!response.ok) {
@@ -424,16 +498,30 @@ router.get('/image/:itemId', async (req, res) => {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400');
 
-    const nodeStream = Readable.fromWeb(response.body);
-    nodeStream.pipe(res);
+    req.off('close', onReqClose);
+    pipeWebStreamSafely(response.body, req, res, abortController, 'Jellyfin Image');
   } catch (error) {
-    console.error('Jellyfin Image Proxy Error:', error);
-    res.status(500).send('Error proxying image');
+    req.off('close', onReqClose);
+    if (error?.name === 'AbortError' || req.aborted) return;
+    console.error('Jellyfin Image Proxy Error:', error.message || error);
+    if (!res.headersSent) {
+      res.status(500).send('Error proxying image');
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 
 // GET /api/jellyfin/stream/:itemId - Proxy Video Stream with HTTP Range Support
 router.get('/stream/:itemId', async (req, res) => {
+  const abortController = new AbortController();
+  const onReqClose = () => {
+    if (!res.writableEnded && !abortController.signal.aborted) {
+      abortController.abort();
+    }
+  };
+  req.on('close', onReqClose);
+
   try {
     const config = await getJellyfinConfig();
     if (!config.jellyfinUrl) {
@@ -450,7 +538,10 @@ router.get('/stream/:itemId', async (req, res) => {
       headers['Range'] = req.headers.range;
     }
 
-    const response = await fetch(videoUrl, { headers });
+    const response = await fetch(videoUrl, {
+      headers,
+      signal: abortController.signal
+    });
 
     res.status(response.status);
 
@@ -459,12 +550,16 @@ router.get('/stream/:itemId', async (req, res) => {
       if (val) res.setHeader(h, val);
     });
 
-    const nodeStream = Readable.fromWeb(response.body);
-    nodeStream.pipe(res);
+    req.off('close', onReqClose);
+    pipeWebStreamSafely(response.body, req, res, abortController, 'Jellyfin Stream');
   } catch (error) {
-    console.error('Jellyfin Stream Error:', error);
+    req.off('close', onReqClose);
+    if (error?.name === 'AbortError' || req.aborted) return;
+    console.error('Jellyfin Stream Error:', error.message || error);
     if (!res.headersSent) {
       res.status(500).json({ error: 'Failed to stream video from Jellyfin.' });
+    } else if (!res.writableEnded) {
+      res.end();
     }
   }
 });

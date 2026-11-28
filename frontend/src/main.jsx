@@ -3,6 +3,15 @@ import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
 import './index.css'
 
+// Apply saved theme palette before initial render to prevent flash
+try {
+  const saved = localStorage.getItem('alaap_theme_palette');
+  const savedTheme = saved && saved !== 'paper-light' ? saved : 'graphite-teal';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+} catch (e) {
+  // Ignore storage errors
+}
+
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -79,15 +88,15 @@ class ErrorBoundary extends React.Component {
           <button 
             onClick={this.handleReset}
             style={{
-              padding: '12px 28px',
-              background: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
+              padding: '12px 24px',
+              background: '#0d9488',
               color: '#ffffff',
-              border: '1px solid rgba(147, 197, 253, 0.35)',
-              borderRadius: '12px',
+              border: '1px solid #0d9488',
+              borderRadius: '10px',
               cursor: 'pointer',
-              fontWeight: 600,
-              fontSize: '1rem',
-              boxShadow: 'inset 0 1px 1px rgba(255, 255, 255, 0.25), 0 8px 24px rgba(37, 99, 235, 0.4)'
+              fontWeight: 500,
+              fontSize: '0.95rem',
+              boxShadow: 'none'
             }}
           >
             Reset Session & Reload App

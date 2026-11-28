@@ -3,29 +3,61 @@ import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import Chat from '../models/Chat.js';
 import { auth } from '../middleware/auth.js';
+import { sanitizeChatForUser } from './chats.js';
 
 const router = express.Router();
 
-// Search users by username (matches prefix/partial, case-insensitive, excludes self, and excludes users who blocked the current user)
+// Search users by username (and optionally groups the current user belongs to, including hidden/deleted chat boxes)
 router.get('/search', auth, async (req, res) => {
   try {
-    const { username } = req.query;
-    if (!username) {
+    const { username, includeGroups } = req.query;
+    if (!username || !String(username).trim()) {
       return res.status(400).json({ error: 'Search query is required.' });
     }
+
+    const escapedQuery = String(username).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
     // Find users who have blocked the currently logged-in user
     const usersWhoBlockedMe = await User.find({ blockedUsers: req.user._id }).select('_id');
     const blockedByList = usersWhoBlockedMe.map(u => u._id);
 
     const users = await User.find({
-      username: { $regex: username, $options: 'i' },
+      username: { $regex: escapedQuery, $options: 'i' },
       _id: { 
         $nin: blockedByList // exclude users who blocked me
       }
     })
     .select('username profilePic status isAdmin role')
     .limit(10);
+
+    if (includeGroups === 'true') {
+      const groups = await Chat.find({
+        isGroup: true,
+        members: req.user._id,
+        name: { $regex: escapedQuery, $options: 'i' }
+      })
+      .populate('members', 'username profilePic status isAdmin blockedUsers')
+      .populate('creator', 'username')
+      .populate({
+        path: 'latestMessage',
+        populate: {
+          path: 'sender',
+          select: 'username profilePic'
+        }
+      })
+      .limit(10);
+
+      const groupResults = groups.map(g => ({
+        ...sanitizeChatForUser(g, req.user._id, req.user.role),
+        resultType: 'group'
+      }));
+      const userResults = users.map(u => ({
+        ...u.toObject(),
+        resultType: 'user'
+      }));
+
+      return res.json([...groupResults, ...userResults]);
+    }
 
     res.json(users);
   } catch (error) {
@@ -131,16 +163,23 @@ router.post('/block', auth, async (req, res) => {
       isGroup: false,
       members: { $all: [req.user._id, userId] }
     });
-    if (directChat && directChat.syncPlay && directChat.syncPlay.active) {
-      directChat.syncPlay.active = false;
-      await directChat.save();
-      
-      // Emit socket update to end sync play for anyone in that room
-      req.io.to(directChat._id.toString()).emit('sync_play_toggled', {
-        chatId: directChat._id.toString(),
-        active: false,
-        syncPlay: directChat.syncPlay
-      });
+    if (directChat) {
+      if (typeof req.resetSyncPlaySession === 'function') {
+        await req.resetSyncPlaySession(directChat._id.toString(), 'blocked');
+      } else if (directChat.syncPlay && directChat.syncPlay.active) {
+        directChat.syncPlay.active = false;
+        directChat.syncPlay.videoId = '';
+        directChat.syncPlay.videoUrl = '';
+        directChat.syncPlay.downloadStatus = 'idle';
+        directChat.syncPlay.currentTime = 0;
+        directChat.syncPlay.isPlaying = false;
+        await directChat.save();
+        req.io.to(directChat._id.toString()).emit('sync_play_toggled', {
+          chatId: directChat._id.toString(),
+          active: false,
+          syncPlay: directChat.syncPlay
+        });
+      }
     }
 
     // Notify participants in real-time

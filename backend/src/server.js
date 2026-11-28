@@ -273,11 +273,24 @@ async function cleanupSyncPlayStorage(syncplayDir, limitBytes = 5 * 1024 * 1024 
       return;
     }
 
+    // Never delete a video file currently being streamed in any active SyncPlay session across any group/chat
+    const activeStreamUrls = new Set();
+    for (const s of syncPlaySessions.values()) {
+      if (s.active && s.videoUrl) {
+        activeStreamUrls.add(s.videoUrl);
+      }
+    }
+
     // Sort files by modification time (oldest first)
     fileInfos.sort((a, b) => a.mtime - b.mtime);
 
     for (const fileInfo of fileInfos) {
       if (totalSize <= limitBytes) break;
+
+      const relativeUrl = `/uploads/syncplay/${fileInfo.name}`;
+      if (activeStreamUrls.has(relativeUrl)) {
+        continue;
+      }
 
       console.log(`[Storage Safety] limit exceeded. Deleting oldest video: ${fileInfo.name} (${(fileInfo.size / (1024 * 1024)).toFixed(2)} MB)`);
       
@@ -286,7 +299,6 @@ async function cleanupSyncPlayStorage(syncplayDir, limitBytes = 5 * 1024 * 1024 
         totalSize -= fileInfo.size;
 
         // Reset corresponding chat entries in the database
-        const relativeUrl = `/uploads/syncplay/${fileInfo.name}`;
         const updateResult = await Chat.updateMany(
           { "syncPlay.videoUrl": relativeUrl },
           { 
@@ -308,10 +320,231 @@ async function cleanupSyncPlayStorage(syncplayDir, limitBytes = 5 * 1024 * 1024 
   }
 }
 
+// Authoritative in-memory SyncPlay session registry (chatId -> session state)
+const syncPlaySessions = new Map();
+const socketUserMap = new Map(); // tracks userId -> latest socket.id for backwards-compatible presence checks
+const userSocketsMap = new Map(); // tracks userId -> Set<socket.id> for accurate multi-tab online presence
+
+function isUserOnline(uid) {
+  if (!uid) return false;
+  const sockets = userSocketsMap.get(String(uid));
+  return Boolean(sockets && sockets.size > 0);
+}
+
+function getOrCreateSyncPlaySession(chatId, chatDoc = null) {
+  const key = String(chatId);
+  let session = syncPlaySessions.get(key);
+  if (!session) {
+    const sp = chatDoc?.syncPlay;
+    const isActive = Boolean(sp?.active && (sp?.videoId || sp?.downloadStatus === 'downloading'));
+    session = {
+      chatId: key,
+      active: isActive,
+      videoId: isActive ? (sp.videoId || '') : '',
+      videoTitle: isActive ? (sp.videoTitle || '') : '',
+      videoUrl: isActive ? (sp.videoUrl || '') : '',
+      downloadStatus: isActive ? (sp.downloadStatus || 'idle') : 'idle',
+      downloadProgress: isActive ? (sp.downloadProgress || 0) : 0,
+      downloadError: isActive ? (sp.downloadError || '') : '',
+      currentTime: isActive ? (Number(sp.currentTime) || 0) : 0,
+      durationSec: isActive ? (Number(sp.durationSec) || 0) : 0,
+      isPlaying: isActive ? Boolean(sp.isPlaying) : false,
+      updatedAtServerMs: sp?.lastUpdatedAt ? new Date(sp.lastUpdatedAt).getTime() : Date.now(),
+      version: 1,
+      lastUpdatedBy: sp?.lastUpdatedBy ? String(sp.lastUpdatedBy) : null,
+      participants: new Set(),
+      activeViewers: new Set()
+    };
+    syncPlaySessions.set(key, session);
+  }
+  return session;
+}
+
+function getProjectedSyncPlayState(session, history = undefined) {
+  const now = Date.now();
+  let projectedTime = Number(session.currentTime) || 0;
+  let isPlaying = Boolean(session.isPlaying);
+
+  if (session.active && isPlaying && session.updatedAtServerMs) {
+    const elapsedSec = Math.max(0, (now - session.updatedAtServerMs) / 1000);
+    projectedTime += elapsedSec;
+    if (session.durationSec > 0 && projectedTime >= session.durationSec) {
+      projectedTime = session.durationSec;
+      isPlaying = false;
+      session.currentTime = session.durationSec;
+      session.isPlaying = false;
+      session.updatedAtServerMs = now;
+    }
+  }
+
+  let onlineParticipants = 0;
+  for (const uid of session.participants) {
+    if (isUserOnline(uid)) onlineParticipants++;
+  }
+
+  const payload = {
+    chatId: session.chatId,
+    active: Boolean(session.active),
+    videoId: session.videoId || '',
+    videoTitle: session.videoTitle || '',
+    videoUrl: session.videoUrl || '',
+    downloadStatus: session.downloadStatus || 'idle',
+    downloadProgress: session.downloadProgress || 0,
+    downloadError: session.downloadError || '',
+    currentTime: projectedTime,
+    durationSec: session.durationSec || 0,
+    isPlaying,
+    lastUpdatedBy: session.lastUpdatedBy,
+    lastUpdatedAt: new Date(session.updatedAtServerMs || now).toISOString(),
+    serverTime: now,
+    version: session.version || 0,
+    activeViewerCount: session.activeViewers.size,
+    participantCount: onlineParticipants
+  };
+
+  if (history !== undefined) {
+    payload.history = history;
+  }
+  return payload;
+}
+
+async function resetSyncPlaySession(chatId, reason = 'all_offline') {
+  const key = String(chatId);
+  const existing = syncPlaySessions.get(key);
+  const nextVersion = (existing?.version || 0) + 1;
+  const now = Date.now();
+
+  const resetState = {
+    chatId: key,
+    active: false,
+    videoId: '',
+    videoTitle: '',
+    videoUrl: '',
+    downloadStatus: 'idle',
+    downloadProgress: 0,
+    downloadError: '',
+    currentTime: 0,
+    durationSec: 0,
+    isPlaying: false,
+    updatedAtServerMs: now,
+    version: nextVersion,
+    lastUpdatedBy: null,
+    participants: new Set(),
+    activeViewers: new Set()
+  };
+  syncPlaySessions.set(key, resetState);
+
+  let savedHistory = [];
+  try {
+    const chat = await Chat.findById(key);
+    if (chat) {
+      savedHistory = chat.syncPlay?.history || [];
+      chat.syncPlay = {
+        active: false,
+        videoId: '',
+        videoTitle: '',
+        videoUrl: '',
+        downloadStatus: 'idle',
+        downloadProgress: 0,
+        downloadError: '',
+        currentTime: 0,
+        durationSec: 0,
+        isPlaying: false,
+        lastUpdatedBy: null,
+        lastUpdatedAt: new Date(now),
+        history: savedHistory
+      };
+      await chat.save();
+    }
+  } catch (err) {
+    console.error(`[SyncPlay] Error persisting reset for chat ${key}:`, err);
+  }
+
+  const endedSyncPlay = {
+    active: false,
+    videoId: '',
+    videoTitle: '',
+    videoUrl: '',
+    downloadStatus: 'idle',
+    downloadProgress: 0,
+    downloadError: '',
+    currentTime: 0,
+    durationSec: 0,
+    isPlaying: false,
+    lastUpdatedAt: new Date(now).toISOString(),
+    history: savedHistory
+  };
+
+  io.to(key).emit('sync_play_session_ended', {
+    chatId: key,
+    reason,
+    serverTime: now,
+    version: nextVersion,
+    syncPlay: endedSyncPlay
+  });
+  io.to(key).emit('sync_play_toggled', {
+    chatId: key,
+    active: false,
+    reason,
+    serverTime: now,
+    version: nextVersion,
+    syncPlay: endedSyncPlay
+  });
+  console.log(`[SyncPlay] Ended session for chat ${key} (reason: ${reason}).`);
+}
+
+async function handleUserOfflineSyncPlayCleanup(offlineUserId) {
+  const uid = String(offlineUserId);
+  const sessionsToEnd = [];
+
+  for (const [chatId, session] of syncPlaySessions.entries()) {
+    if (!session.participants.has(uid)) continue;
+
+    // Check whether ANY participant in this current SyncPlay session is still online
+    let anyOnline = false;
+    for (const participantId of session.participants) {
+      if (isUserOnline(participantId)) {
+        anyOnline = true;
+        break;
+      }
+    }
+
+    if (!anyOnline && (session.active || session.videoId || session.downloadStatus === 'downloading' || session.participants.size > 0)) {
+      sessionsToEnd.push(chatId);
+    }
+  }
+
+  for (const chatId of sessionsToEnd) {
+    await resetSyncPlaySession(chatId, 'all_offline');
+  }
+}
+
+async function isBlockedInDirectChat(chat, userId) {
+  if (!chat || chat.isGroup) return false;
+  const otherUserId = chat.members.find(m => m.toString() !== String(userId));
+  if (!otherUserId) return false;
+  const [user, otherUser] = await Promise.all([
+    User.findById(userId).select('role blockedUsers').lean(),
+    User.findById(otherUserId).select('blockedUsers').lean()
+  ]);
+  const otherIdStr = otherUserId.toString();
+  const userIdStr = String(userId);
+  if (user?.blockedUsers?.some(id => id.toString() === otherIdStr)) return true;
+  if (user?.role !== 'Root' && otherUser?.blockedUsers?.some(id => id.toString() === userIdStr)) return true;
+  return false;
+}
+
 async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, userId, username, videoTitle = 'Video') {
   try {
     const chat = await Chat.findById(chatId);
     if (!chat) return;
+
+    // If every session participant went offline while downloading, keep file cached on disk but do not resurrect the ended session
+    const existingSession = syncPlaySessions.get(String(chatId));
+    if (existingSession && !existingSession.active && existingSession.participants.size === 0) {
+      console.log(`[SyncPlay] Download finished for chat ${chatId}, but session already ended (all offline). Skipping broadcast.`);
+      return;
+    }
 
     if (!isValidTitle(videoTitle, videoId)) {
       videoTitle = await findOrFetchVideoTitle(videoId, videoKey);
@@ -327,7 +560,8 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
       addedByName: username || 'User',
       addedAt: new Date()
     });
-    
+
+    const now = Date.now();
     chat.syncPlay = {
       active: true,
       videoId: videoId,
@@ -335,13 +569,31 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
       videoUrl: localUrl,
       downloadStatus: 'completed',
       downloadProgress: 100,
+      downloadError: '',
       currentTime: 0,
+      durationSec: 0,
       isPlaying: false,
       lastUpdatedBy: userId,
-      lastUpdatedAt: new Date(),
+      lastUpdatedAt: new Date(now),
       history: savedHistory
     };
     await chat.save();
+
+    const session = getOrCreateSyncPlaySession(chatId, chat);
+    session.active = true;
+    session.videoId = videoId;
+    session.videoTitle = videoTitle;
+    session.videoUrl = localUrl;
+    session.downloadStatus = 'completed';
+    session.downloadProgress = 100;
+    session.downloadError = '';
+    session.currentTime = 0;
+    session.durationSec = 0;
+    session.isPlaying = false;
+    session.updatedAtServerMs = now;
+    session.lastUpdatedBy = String(userId);
+    session.version = (session.version || 0) + 1;
+    if (userId) session.participants.add(String(userId));
     
     // Trigger storage safety limit cleanup in background
     cleanupSyncPlayStorage(syncPlayDir).catch(err => {
@@ -355,11 +607,17 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
       videoUrl: chat.syncPlay.videoUrl,
       downloadStatus: 'completed',
       downloadProgress: 100,
+      downloadError: '',
       action: 'change_video',
       currentTime: 0,
+      durationSec: 0,
       isPlaying: false,
       senderId: userId,
       senderName: username,
+      serverTime: now,
+      lastUpdatedAt: new Date(now).toISOString(),
+      version: session.version,
+      activeViewerCount: session.activeViewers.size,
       history: chat.syncPlay.history
     });
   } catch (err) {
@@ -384,6 +642,9 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
   if (activeDownloads.has(videoKey)) {
     const download = activeDownloads.get(videoKey);
     download.chatIds.add(chatId);
+    if (download.requesters) {
+      download.requesters.set(String(chatId), { userId, username });
+    }
     
     io.to(chatId).emit('sync_play_download_progress', {
       chatId,
@@ -409,7 +670,8 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
     downloadedSize: '',
     totalSize: '',
     username,
-    chatIds: new Set([chatId])
+    chatIds: new Set([chatId]),
+    requesters: new Map([[String(chatId), { userId, username }]])
   };
   activeDownloads.set(videoKey, downloadInfo);
 
@@ -465,6 +727,13 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
       const etaMatch = trimmed.match(/ETA\s+(\d+:\d+(?::\d+)?|Unknown)/i);
       if (etaMatch) {
         downloadInfo.eta = etaMatch[1];
+      }
+    }
+
+    for (const cid of downloadInfo.chatIds) {
+      const s = syncPlaySessions.get(String(cid));
+      if (s && s.downloadStatus === 'downloading') {
+        s.downloadProgress = downloadInfo.progress;
       }
     }
 
@@ -528,7 +797,8 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
     if (code === 0 && fs.existsSync(outputFilePath)) {
       console.log(`yt-dlp download completed successfully for key ${videoKey}`);
       for (const cid of downloadInfo.chatIds) {
-        await updateChatAndBroadcastCompleted(cid, inputUrl, videoKey, io, userId, username, resolvedTitle);
+        const reqInfo = downloadInfo.requesters?.get(String(cid)) || { userId, username };
+        await updateChatAndBroadcastCompleted(cid, inputUrl, videoKey, io, reqInfo.userId, reqInfo.username, resolvedTitle);
       }
     } else {
       console.error(`yt-dlp download failed with exit code ${code} for key ${videoKey}`);
@@ -536,7 +806,8 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
       if (fs.existsSync(outputFilePath)) {
         console.log(`File exists despite exit code. Marking as completed.`);
         for (const cid of downloadInfo.chatIds) {
-          await updateChatAndBroadcastCompleted(cid, inputUrl, videoKey, io, userId, username, resolvedTitle);
+          const reqInfo = downloadInfo.requesters?.get(String(cid)) || { userId, username };
+          await updateChatAndBroadcastCompleted(cid, inputUrl, videoKey, io, reqInfo.userId, reqInfo.username, resolvedTitle);
         }
         return;
       }
@@ -549,6 +820,12 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
       
       for (const cid of downloadInfo.chatIds) {
         try {
+          const failedSession = syncPlaySessions.get(String(cid));
+          if (failedSession) {
+            failedSession.downloadStatus = 'failed';
+            failedSession.downloadProgress = 0;
+            failedSession.downloadError = `Download failed with code ${code}`;
+          }
           const chat = await Chat.findById(cid);
           if (chat) {
             chat.syncPlay = {
@@ -572,6 +849,7 @@ app.use(cors());
 
 app.use((req, res, next) => {
   req.io = io;
+  req.resetSyncPlaySession = resetSyncPlaySession;
   next();
 });
 
@@ -615,8 +893,7 @@ app.use((req, res, next) => {
   res.sendFile(path.join(frontendDistDir, 'index.html'));
 });
 
-// Socket.io Connection & Events Handler
-const socketUserMap = new Map(); // tracks user id -> socket.id for status notifications
+// Socket.io Connection & Events Handler (socketUserMap & userSocketsMap declared above)
 
 io.use(async (socket, next) => {
   try {
@@ -643,7 +920,11 @@ io.on('connection', async (socket) => {
   const userId = socket.user._id.toString();
   console.log(`User connected: ${socket.user.username} (${userId})`);
 
-  // Map user to their socket
+  // Map user to their active socket(s)
+  if (!userSocketsMap.has(userId)) {
+    userSocketsMap.set(userId, new Set());
+  }
+  userSocketsMap.get(userId).add(socket.id);
   socketUserMap.set(userId, socket.id);
 
   // Update status to online in database
@@ -678,11 +959,22 @@ io.on('connection', async (socket) => {
 
   // Room Joiner
   socket.on('join_chat', async (chatId) => {
-    socket.join(chatId);
-    console.log(`User ${socket.user.username} joined room: ${chatId}`);
     try {
+      if (!chatId) return;
+      const roomKey = String(chatId);
+      const chat = await Chat.findById(roomKey).select('isGroup members stealthRootAdmins').lean();
+      if (!chat) return;
+      const isAllowed = chat.members.some(m => m.toString() === userId) || (!chat.isGroup && socket.user.isAdmin);
+      if (!isAllowed) return;
+
+      socket.join(roomKey);
+      console.log(`User ${socket.user.username} joined room: ${roomKey}`);
+
+      const isStealthRoot = Boolean(
+        chat.isGroup && (chat.stealthRootAdmins || []).some(id => id.toString() === userId)
+      );
       const result = await Message.updateMany(
-        { chat: chatId, readBy: { $ne: userId } },
+        { chat: roomKey, readBy: { $ne: userId } },
         { 
           $addToSet: { 
             readBy: userId,
@@ -690,9 +982,9 @@ io.on('connection', async (socket) => {
           } 
         }
       );
-      if (result.modifiedCount > 0) {
-        io.to(chatId).emit('messages_read_update', {
-          chatId,
+      if (result.modifiedCount > 0 && !isStealthRoot) {
+        io.to(roomKey).emit('messages_read_update', {
+          chatId: roomKey,
           userId
         });
       }
@@ -703,20 +995,32 @@ io.on('connection', async (socket) => {
 
   // Room Leaver
   socket.on('leave_chat', (chatId) => {
-    socket.leave(chatId);
-    console.log(`User ${socket.user.username} left room: ${chatId}`);
+    if (!chatId) return;
+    const roomKey = String(chatId);
+    socket.leave(roomKey);
+    console.log(`User ${socket.user.username} left room: ${roomKey}`);
   });
 
   // Sending message
-  socket.on('send_message', async (data) => {
+  socket.on('send_message', async (data, ack) => {
     try {
-      const { chatId, content, fileUrl, fileName, fileType, fileSize, replyTo } = data;
+      const { chatId, content, fileUrl, fileName, fileType, fileSize, replyTo } = data || {};
 
-      if (!chatId) return;
+      if (!chatId) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Missing chatId.' });
+        return;
+      }
 
-      // Double check member status
-      const chat = await Chat.findById(chatId);
-      if (!chat || (!chat.members.includes(userId) && !socket.user.isAdmin)) {
+      const roomKey = String(chatId);
+
+      // Double check member status (for groups, even Root must have joined via Registry option or regular add)
+      const chat = await Chat.findById(roomKey);
+      const isAllowed = chat && (
+        chat.members.some(m => m.toString() === userId) ||
+        (!chat.isGroup && socket.user.isAdmin)
+      );
+      if (!isAllowed) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'You are not a member of this chat.' });
         return socket.emit('error_message', 'You are not a member of this chat.');
       }
 
@@ -728,16 +1032,21 @@ io.on('connection', async (socket) => {
           const otherUser = await User.findById(otherUserId);
           
           if (user && user.blockedUsers && user.blockedUsers.includes(otherUserId)) {
+            if (typeof ack === 'function') ack({ ok: false, error: 'You have blocked this user. Unblock them to send messages.' });
             return socket.emit('error_message', 'You have blocked this user. Unblock them to send messages.');
           }
           if (user && user.role !== 'Root' && otherUser && otherUser.blockedUsers && otherUser.blockedUsers.includes(userId)) {
+            if (typeof ack === 'function') ack({ ok: false, error: 'You cannot send messages to this user.' });
             return socket.emit('error_message', 'You cannot send messages to this user.');
           }
         }
       }
 
+      // Ensure sender's active socket is joined to this chat room so room broadcasts never miss the sender
+      socket.join(roomKey);
+
       // Check who is currently online/reading in this chat
-      const socketsInRoom = io.sockets.adapter.rooms.get(chatId) || new Set();
+      const socketsInRoom = io.sockets.adapter.rooms.get(roomKey) || new Set();
       const readUsers = [userId];
       const deliveredUsers = [userId];
 
@@ -758,7 +1067,7 @@ io.on('connection', async (socket) => {
       const newMessage = new Message({
         sender: userId,
         content: content || '',
-        chat: chatId,
+        chat: roomKey,
         fileUrl: fileUrl || '',
         fileName: fileName || '',
         fileType: fileType || '',
@@ -788,8 +1097,11 @@ io.on('connection', async (socket) => {
           populate: { path: 'sender', select: 'username' }
         });
 
-      // Send to all members in room
-      io.to(chatId).emit('receive_message', populatedMessage);
+      // Acknowledge directly to sender AND broadcast to chat room + all sender tabs (deduplicated by Socket.IO)
+      if (typeof ack === 'function') {
+        ack({ ok: true, message: populatedMessage });
+      }
+      io.to(roomKey).to(`user_${userId}`).emit('receive_message', populatedMessage);
 
       // Notify members who are NOT in the room
       chat.members.forEach((memberId) => {
@@ -799,13 +1111,13 @@ io.on('connection', async (socket) => {
           const memberSocketId = socketUserMap.get(memStr);
           if (memberSocketId) {
             // Check if socket is in this chat room
-            const socketsInRoom = io.sockets.adapter.rooms.get(chatId);
-            const isSocketInRoom = socketsInRoom && socketsInRoom.has(memberSocketId);
+            const roomSet = io.sockets.adapter.rooms.get(roomKey);
+            const isSocketInRoom = roomSet && roomSet.has(memberSocketId);
 
             if (!isSocketInRoom) {
               // Send notification event
               io.to(`user_${memStr}`).emit('message_notification', {
-                chatId,
+                chatId: roomKey,
                 message: populatedMessage
               });
             }
@@ -815,6 +1127,7 @@ io.on('connection', async (socket) => {
 
     } catch (err) {
       console.error('Error saving/sending message:', err);
+      if (typeof ack === 'function') ack({ ok: false, error: 'Failed to send message.' });
       socket.emit('error_message', 'Failed to send message.');
     }
   });
@@ -870,7 +1183,7 @@ io.on('connection', async (socket) => {
       // Check if user is member of chat to allow collaboration on images,
       // but restrict text content editing to the message sender.
       const chat = await Chat.findById(message.chat);
-      const isMember = chat && (chat.members.includes(userId) || socket.user.isAdmin);
+      const isMember = chat && (chat.members.some(m => m.toString() === userId) || (!chat.isGroup && socket.user.isAdmin));
       if (!isMember) {
         return socket.emit('error_message', 'You are not a member of this chat.');
       }
@@ -970,32 +1283,171 @@ io.on('connection', async (socket) => {
   });
 
   // Sync Play Real-time Sync Sockets
-  socket.on('sync_play_update', async (data) => {
+  socket.on('sync_play_join', async ({ chatId } = {}, callback) => {
     try {
-      const { chatId, videoId, action, currentTime, isPlaying, durationSec } = data;
-      if (!chatId) return;
-
+      if (!chatId) {
+        if (typeof callback === 'function') callback({ active: false, error: 'Missing chatId' });
+        return;
+      }
       const chat = await Chat.findById(chatId);
-      if (!chat || !chat.members.includes(userId)) return;
-
-      // Check if it's a direct chat and if either member blocked the other
-      if (!chat.isGroup) {
-        const otherUserId = chat.members.find(m => m.toString() !== userId);
-        if (otherUserId) {
-          const user = await User.findById(userId);
-          const otherUser = await User.findById(otherUserId);
-          if (
-            (user && user.blockedUsers && user.blockedUsers.includes(otherUserId)) ||
-            (user && user.role !== 'Root' && otherUser && otherUser.blockedUsers && otherUser.blockedUsers.includes(userId))
-          ) {
-            return;
-          }
-        }
+      const isMember = chat && (chat.members.some(m => m.toString() === userId) || (!chat.isGroup && socket.user.isAdmin));
+      if (!isMember) {
+        if (typeof callback === 'function') callback({ active: false, error: 'Access denied' });
+        return;
+      }
+      if (await isBlockedInDirectChat(chat, userId)) {
+        if (typeof callback === 'function') callback({ active: false, blocked: true });
+        return;
       }
 
-      if (action === 'change_video' && videoId) {
+      const session = getOrCreateSyncPlaySession(chatId, chat);
+      session.participants.add(userId);
+      session.activeViewers.add(socket.id);
+
+      const state = getProjectedSyncPlayState(session, chat.syncPlay?.history || []);
+      if (typeof callback === 'function') {
+        callback({ success: true, ...state });
+      }
+    } catch (err) {
+      console.error('Error in sync_play_join:', err);
+      if (typeof callback === 'function') callback({ active: false, error: 'Failed to join SyncPlay session' });
+    }
+  });
+
+  socket.on('sync_play_leave_view', ({ chatId } = {}) => {
+    if (!chatId) return;
+    const session = syncPlaySessions.get(String(chatId));
+    if (session) {
+      session.activeViewers.delete(socket.id);
+      // Intentionally keep userId in session.participants and NEVER pause playback:
+      // switching tabs/views or closing local SyncPlay pane must not pause or end the session while online.
+    }
+  });
+
+  socket.on('sync_play_request_state', async ({ chatId } = {}, callback) => {
+    try {
+      if (!chatId || typeof callback !== 'function') return;
+      const chat = await Chat.findById(chatId);
+      const isMember = chat && (chat.members.some(m => m.toString() === userId) || (!chat.isGroup && socket.user.isAdmin));
+      if (!isMember) {
+        return callback({ success: false, active: false, error: 'Access denied' });
+      }
+      if (await isBlockedInDirectChat(chat, userId)) {
+        return callback({ success: false, active: false, blocked: true });
+      }
+
+      const session = getOrCreateSyncPlaySession(chatId, chat);
+      const state = getProjectedSyncPlayState(session, chat.syncPlay?.history || []);
+      callback({ success: true, ...state });
+    } catch (err) {
+      console.error('Error in sync_play_request_state:', err);
+      if (typeof callback === 'function') callback({ success: false, active: false, error: 'Sync request failed' });
+    }
+  });
+
+  socket.on('sync_play_update', async (data) => {
+    try {
+      const { chatId, videoId, action, currentTime, isPlaying, durationSec } = data || {};
+      if (!chatId) return;
+
+      const key = String(chatId);
+
+      // Fast path for real-time play / pause / seek on an already-active in-memory session
+      if (action !== 'change_video') {
+        let session = syncPlaySessions.get(key);
+        let chat = null;
+        if (!session) {
+          chat = await Chat.findById(key);
+          const isMember = chat && (chat.members.some(m => m.toString() === userId) || (!chat.isGroup && socket.user.isAdmin));
+          if (!isMember) return;
+          if (await isBlockedInDirectChat(chat, userId)) return;
+          session = getOrCreateSyncPlaySession(key, chat);
+        } else {
+          // Verify membership & block quickly if not already verified as an active viewer
+          if (!session.activeViewers.has(socket.id)) {
+            chat = await Chat.findById(key).select('isGroup members syncPlay.history').lean();
+            const isMember = chat && (chat.members.some(m => m.toString() === userId) || (!chat.isGroup && socket.user.isAdmin));
+            if (!isMember) return;
+            if (await isBlockedInDirectChat(chat, userId)) return;
+          }
+        }
+
+        if (!session.active && !videoId && !session.videoId) return;
+
+        const now = Date.now();
+        const nextIsPlaying = isPlaying !== undefined ? Boolean(isPlaying) : (action === 'play');
+        let nextTime = Number(currentTime);
+        if (!isFinite(nextTime) || isNaN(nextTime) || nextTime < 0) {
+          nextTime = getProjectedSyncPlayState(session).currentTime;
+        }
+        if (durationSec && isFinite(durationSec) && durationSec > 0) {
+          session.durationSec = durationSec;
+        }
+        if (session.durationSec > 0 && nextTime > session.durationSec) {
+          nextTime = session.durationSec;
+        }
+
+        session.active = true;
+        if (videoId) session.videoId = videoId;
+        session.currentTime = nextTime;
+        session.isPlaying = nextIsPlaying;
+        session.updatedAtServerMs = now;
+        session.lastUpdatedBy = userId;
+        session.version = (session.version || 0) + 1;
+        session.participants.add(userId);
+        session.activeViewers.add(socket.id);
+
+        // Broadcast IMMEDIATELY before persisting to DB for minimal sync latency
+        io.to(key).emit('sync_play_broadcast', {
+          chatId: key,
+          videoId: session.videoId,
+          videoTitle: session.videoTitle,
+          videoUrl: session.videoUrl,
+          downloadStatus: session.downloadStatus,
+          downloadProgress: session.downloadProgress,
+          downloadError: session.downloadError,
+          action,
+          currentTime: session.currentTime,
+          durationSec: session.durationSec,
+          isPlaying: session.isPlaying,
+          senderId: userId,
+          senderName: socket.user.username,
+          serverTime: now,
+          lastUpdatedAt: new Date(now).toISOString(),
+          version: session.version,
+          activeViewerCount: session.activeViewers.size
+        });
+
+        // Persist asynchronously with atomic $set (avoids VersionError on rapid play/pause/seek)
+        Chat.updateOne(
+          { _id: key },
+          {
+            $set: {
+              'syncPlay.active': true,
+              'syncPlay.videoId': session.videoId,
+              'syncPlay.currentTime': session.currentTime,
+              'syncPlay.durationSec': session.durationSec,
+              'syncPlay.isPlaying': session.isPlaying,
+              'syncPlay.lastUpdatedBy': userId,
+              'syncPlay.lastUpdatedAt': new Date(now)
+            }
+          }
+        ).catch(err => console.error('[SyncPlay] Async DB persist error:', err));
+        return;
+      }
+
+      // action === 'change_video'
+      const chat = await Chat.findById(key);
+      const isMember = chat && (chat.members.some(m => m.toString() === userId) || (!chat.isGroup && socket.user.isAdmin));
+      if (!isMember) return;
+      if (await isBlockedInDirectChat(chat, userId)) return;
+
+      if (videoId) {
         let targetVideoId = videoId;
-        
+        const session = getOrCreateSyncPlaySession(key, chat);
+        session.participants.add(userId);
+        session.activeViewers.add(socket.id);
+
         // Handle Jellyfin videos
         if (targetVideoId.startsWith('jellyfin:') || targetVideoId.includes('/api/jellyfin/stream/')) {
           const itemId = targetVideoId.replace('jellyfin:', '').replace(/.*\/api\/jellyfin\/stream\//, '');
@@ -1004,8 +1456,8 @@ io.on('connection', async (socket) => {
           try {
             const config = await getJellyfinConfig();
             if (config.isConfigured) {
-              const { token, userId } = await getJellyfinAuth(config);
-              const res = await fetch(`${config.jellyfinUrl}/Users/${userId}/Items/${itemId}`, {
+              const { token, userId: jfUserId } = await getJellyfinAuth(config);
+              const res = await fetch(`${config.jellyfinUrl}/Users/${jfUserId}/Items/${itemId}`, {
                 headers: {
                   'Authorization': `MediaBrowser Token="${token}"`,
                   'X-Emby-Token': token
@@ -1030,6 +1482,7 @@ io.on('connection', async (socket) => {
             console.error('Error fetching Jellyfin title:', err);
           }
 
+          const now = Date.now();
           const streamUrl = `/api/jellyfin/stream/${itemId}`;
           const savedHistory = chat.syncPlay?.history || [];
           savedHistory.push({
@@ -1039,7 +1492,7 @@ io.on('connection', async (socket) => {
             durationSec: fetchedDurationSec,
             addedBy: userId,
             addedByName: socket.user.username || 'User',
-            addedAt: new Date()
+            addedAt: new Date(now)
           });
 
           chat.syncPlay = {
@@ -1054,13 +1507,27 @@ io.on('connection', async (socket) => {
             durationSec: fetchedDurationSec,
             isPlaying: false,
             lastUpdatedBy: userId,
-            lastUpdatedAt: new Date(),
+            lastUpdatedAt: new Date(now),
             history: savedHistory
           };
           await chat.save();
 
-          io.to(chatId).emit('sync_play_broadcast', {
-            chatId,
+          session.active = true;
+          session.videoId = chat.syncPlay.videoId;
+          session.videoTitle = title;
+          session.videoUrl = streamUrl;
+          session.downloadStatus = 'completed';
+          session.downloadProgress = 100;
+          session.downloadError = '';
+          session.currentTime = 0;
+          session.durationSec = fetchedDurationSec;
+          session.isPlaying = false;
+          session.updatedAtServerMs = now;
+          session.lastUpdatedBy = userId;
+          session.version = (session.version || 0) + 1;
+
+          io.to(key).emit('sync_play_broadcast', {
+            chatId: key,
             videoId: chat.syncPlay.videoId,
             videoTitle: chat.syncPlay.videoTitle,
             videoUrl: chat.syncPlay.videoUrl,
@@ -1073,6 +1540,10 @@ io.on('connection', async (socket) => {
             isPlaying: false,
             senderId: userId,
             senderName: socket.user.username,
+            serverTime: now,
+            lastUpdatedAt: new Date(now).toISOString(),
+            version: session.version,
+            activeViewerCount: session.activeViewers.size,
             history: chat.syncPlay.history
           });
           return;
@@ -1085,6 +1556,7 @@ io.on('connection', async (socket) => {
           const ext = path.extname(filename);
           const title = path.basename(filename, ext) || 'External Video';
           const streamUrl = `/api/external-videos/stream/${encodeURIComponent(filename)}`;
+          const now = Date.now();
 
           const savedHistory = chat.syncPlay?.history || [];
           savedHistory.push({
@@ -1094,7 +1566,7 @@ io.on('connection', async (socket) => {
             durationSec: durationSec || 0,
             addedBy: userId,
             addedByName: socket.user.username || 'User',
-            addedAt: new Date()
+            addedAt: new Date(now)
           });
 
           chat.syncPlay = {
@@ -1109,13 +1581,27 @@ io.on('connection', async (socket) => {
             durationSec: durationSec || 0,
             isPlaying: false,
             lastUpdatedBy: userId,
-            lastUpdatedAt: new Date(),
+            lastUpdatedAt: new Date(now),
             history: savedHistory
           };
           await chat.save();
 
-          io.to(chatId).emit('sync_play_broadcast', {
-            chatId,
+          session.active = true;
+          session.videoId = chat.syncPlay.videoId;
+          session.videoTitle = title;
+          session.videoUrl = streamUrl;
+          session.downloadStatus = 'completed';
+          session.downloadProgress = 100;
+          session.downloadError = '';
+          session.currentTime = 0;
+          session.durationSec = durationSec || 0;
+          session.isPlaying = false;
+          session.updatedAtServerMs = now;
+          session.lastUpdatedBy = userId;
+          session.version = (session.version || 0) + 1;
+
+          io.to(key).emit('sync_play_broadcast', {
+            chatId: key,
             videoId: chat.syncPlay.videoId,
             videoTitle: chat.syncPlay.videoTitle,
             videoUrl: chat.syncPlay.videoUrl,
@@ -1128,6 +1614,10 @@ io.on('connection', async (socket) => {
             isPlaying: false,
             senderId: userId,
             senderName: socket.user.username,
+            serverTime: now,
+            lastUpdatedAt: new Date(now).toISOString(),
+            version: session.version,
+            activeViewerCount: session.activeViewers.size,
             history: chat.syncPlay.history
           });
           return;
@@ -1156,10 +1646,10 @@ io.on('connection', async (socket) => {
 
         if (alreadyExists) {
           const title = await findOrFetchVideoTitle(targetVideoId, videoKey);
-          await updateChatAndBroadcastCompleted(chatId, targetVideoId, videoKey, io, userId, socket.user.username, title);
+          await updateChatAndBroadcastCompleted(key, targetVideoId, videoKey, io, userId, socket.user.username, title);
           return;
         } else {
-          // Video deleted from uploads or not found -> re-download again as usual
+          const now = Date.now();
           const savedHistory = chat.syncPlay?.history || [];
           chat.syncPlay = {
             active: true,
@@ -1173,13 +1663,27 @@ io.on('connection', async (socket) => {
             durationSec: durationSec || 0,
             isPlaying: false,
             lastUpdatedBy: userId,
-            lastUpdatedAt: new Date(),
+            lastUpdatedAt: new Date(now),
             history: savedHistory
           };
           await chat.save();
 
-          io.to(chatId).emit('sync_play_broadcast', {
-            chatId,
+          session.active = true;
+          session.videoId = targetVideoId;
+          session.videoTitle = 'Video';
+          session.videoUrl = '';
+          session.downloadStatus = 'downloading';
+          session.downloadProgress = 0;
+          session.downloadError = '';
+          session.currentTime = 0;
+          session.durationSec = durationSec || 0;
+          session.isPlaying = false;
+          session.updatedAtServerMs = now;
+          session.lastUpdatedBy = userId;
+          session.version = (session.version || 0) + 1;
+
+          io.to(key).emit('sync_play_broadcast', {
+            chatId: key,
             videoId: chat.syncPlay.videoId,
             videoTitle: chat.syncPlay.videoTitle,
             videoUrl: '',
@@ -1192,152 +1696,87 @@ io.on('connection', async (socket) => {
             isPlaying: false,
             senderId: userId,
             senderName: socket.user.username,
+            serverTime: now,
+            lastUpdatedAt: new Date(now).toISOString(),
+            version: session.version,
+            activeViewerCount: session.activeViewers.size,
             history: chat.syncPlay.history
           });
 
-          startVideoDownload(chatId, targetVideoId, io, userId, socket.user.username);
+          startVideoDownload(key, targetVideoId, io, userId, socket.user.username);
           return;
         }
       }
-
-      // Update in DB
-      chat.syncPlay = {
-        active: true,
-        videoId: videoId || chat.syncPlay?.videoId || '',
-        videoTitle: chat.syncPlay?.videoTitle || '',
-        videoUrl: chat.syncPlay?.videoUrl || '',
-        downloadStatus: chat.syncPlay?.downloadStatus || 'idle',
-        downloadProgress: chat.syncPlay?.downloadProgress || 0,
-        downloadError: chat.syncPlay?.downloadError || '',
-        currentTime: currentTime || 0,
-        durationSec: durationSec !== undefined ? durationSec : (chat.syncPlay?.durationSec || 0),
-        isPlaying: isPlaying !== undefined ? isPlaying : (action === 'play'),
-        lastUpdatedBy: userId,
-        lastUpdatedAt: new Date(),
-        history: chat.syncPlay?.history || []
-      };
-      await chat.save();
-
-      // Broadcast update to all members of the group
-      io.to(chatId).emit('sync_play_broadcast', {
-        chatId,
-        videoId: chat.syncPlay.videoId,
-        videoTitle: chat.syncPlay.videoTitle,
-        videoUrl: chat.syncPlay.videoUrl,
-        downloadStatus: chat.syncPlay.downloadStatus,
-        downloadProgress: chat.syncPlay.downloadProgress,
-        downloadError: chat.syncPlay.downloadError,
-        action,
-        currentTime: chat.syncPlay.currentTime,
-        durationSec: chat.syncPlay.durationSec,
-        isPlaying: chat.syncPlay.isPlaying,
-        senderId: userId,
-        senderName: socket.user.username,
-        history: chat.syncPlay.history
-      });
-
     } catch (err) {
       console.error('Error in sync_play_update:', err);
     }
   });
 
-  socket.on('sync_play_ping', ({ chatId, currentTime, isPlaying }) => {
+  socket.on('sync_play_ping', ({ chatId, currentTime, isPlaying, durationSec }) => {
     if (!chatId) return;
-    socket.to(chatId).emit('sync_play_ping_broadcast', {
-      chatId,
+    const key = String(chatId);
+    const now = Date.now();
+    const session = syncPlaySessions.get(key);
+
+    if (session && session.active) {
+      if (durationSec && isFinite(durationSec) && durationSec > 0 && !session.durationSec) {
+        session.durationSec = durationSec;
+      }
+      // If this socket is the sole active viewer playing, keep the server anchor aligned with their actual playback
+      // (e.g., after local buffering) so late joiners land smoothly where they actually are.
+      if (
+        session.isPlaying &&
+        isPlaying &&
+        session.activeViewers.size === 1 &&
+        session.activeViewers.has(socket.id) &&
+        isFinite(currentTime) &&
+        currentTime >= 0
+      ) {
+        session.currentTime = currentTime;
+        session.updatedAtServerMs = now;
+      }
+    }
+
+    socket.to(key).emit('sync_play_ping_broadcast', {
+      chatId: key,
       userId,
       currentTime: currentTime || 0,
       isPlaying: !!isPlaying,
-      timestamp: Date.now()
+      serverTime: now,
+      activeViewerCount: session ? session.activeViewers.size : 1
     });
-  });
-
-  socket.on('sync_play_toggle', async ({ chatId, active, videoId }) => {
-    try {
-      if (!chatId) return;
-      const chat = await Chat.findById(chatId);
-      if (!chat || !chat.members.includes(userId)) return;
-
-      // Check if it's a direct chat and if either member blocked the other
-      if (!chat.isGroup) {
-        const otherUserId = chat.members.find(m => m.toString() !== userId);
-        if (otherUserId) {
-          const user = await User.findById(userId);
-          const otherUser = await User.findById(otherUserId);
-          if (
-            (user && user.blockedUsers && user.blockedUsers.includes(otherUserId)) ||
-            (user && user.role !== 'Root' && otherUser && otherUser.blockedUsers && otherUser.blockedUsers.includes(userId))
-          ) {
-            return;
-          }
-        }
-      }
-
-      if (!chat.syncPlay) {
-        chat.syncPlay = { active: false };
-      }
-      chat.syncPlay.active = active;
-      if (active) {
-        if (videoId) {
-          if (videoId.startsWith('jellyfin:') || videoId.includes('/api/jellyfin/stream/')) {
-            const itemId = videoId.replace('jellyfin:', '').replace(/.*\/api\/jellyfin\/stream\//, '');
-            chat.syncPlay.videoId = `jellyfin:${itemId}`;
-            chat.syncPlay.videoUrl = `/api/jellyfin/stream/${itemId}`;
-            chat.syncPlay.downloadStatus = 'completed';
-            chat.syncPlay.downloadProgress = 100;
-            chat.syncPlay.downloadError = '';
-          } else {
-            const videoKey = getVideoKey(videoId);
-            const outputFilePath = path.join(syncPlayDir, `${videoKey}.mp4`);
-            const alreadyExists = fs.existsSync(outputFilePath);
-
-            chat.syncPlay.videoId = videoId;
-            chat.syncPlay.videoUrl = alreadyExists ? `/uploads/syncplay/${videoKey}.mp4` : '';
-            chat.syncPlay.downloadStatus = alreadyExists ? 'completed' : 'downloading';
-            chat.syncPlay.downloadProgress = alreadyExists ? 100 : 0;
-            chat.syncPlay.downloadError = '';
-
-            if (!alreadyExists) {
-              startVideoDownload(chatId, videoId, io, userId, socket.user.username);
-            }
-          }
-        }
-        chat.syncPlay.lastUpdatedBy = userId;
-        chat.syncPlay.lastUpdatedAt = new Date();
-      } else {
-        chat.syncPlay.videoId = '';
-        chat.syncPlay.videoUrl = '';
-        chat.syncPlay.downloadStatus = 'idle';
-        chat.syncPlay.downloadProgress = 0;
-        chat.syncPlay.downloadError = '';
-        chat.syncPlay.currentTime = 0;
-        chat.syncPlay.isPlaying = false;
-      }
-      await chat.save();
-
-      io.to(chatId).emit('sync_play_toggled', {
-        chatId,
-        active,
-        syncPlay: chat.syncPlay,
-        senderId: userId,
-        senderName: socket.user.username
-      });
-    } catch (err) {
-      console.error('Error in sync_play_toggle:', err);
-    }
   });
 
   // Disconnection
   socket.on('disconnect', async () => {
     console.log(`User disconnected: ${socket.user.username}`);
-    socketUserMap.delete(userId);
+
+    // Immediately remove this socket from active viewers (never pauses playback for others!)
+    for (const session of syncPlaySessions.values()) {
+      session.activeViewers.delete(socket.id);
+    }
+
+    const userSockets = userSocketsMap.get(userId);
+    if (userSockets) {
+      userSockets.delete(socket.id);
+      if (userSockets.size > 0) {
+        const remainingSocketId = userSockets.values().next().value;
+        socketUserMap.set(userId, remainingSocketId);
+      } else {
+        userSocketsMap.delete(userId);
+        socketUserMap.delete(userId);
+      }
+    } else {
+      socketUserMap.delete(userId);
+    }
 
     // Update status to offline after a small delay in case of page reload
     setTimeout(async () => {
       // Only set offline if they didn't reconnect on another socket
-      if (!socketUserMap.has(userId)) {
+      if (!isUserOnline(userId)) {
         await User.findByIdAndUpdate(userId, { status: 'offline' });
         io.emit('user_status_change', { userId, status: 'offline' });
+        await handleUserOfflineSyncPlayCleanup(userId);
       }
     }, 3000);
   });
@@ -1399,6 +1838,32 @@ mongoose.connect(MONGODB_URI)
   .then(async () => {
     console.log('Successfully connected to MongoDB.');
     await seedDatabase();
+
+    // Reset any leftover active SyncPlay sessions from before server restart (preserving history)
+    try {
+      const resetRes = await Chat.updateMany(
+        { 'syncPlay.active': true },
+        {
+          $set: {
+            'syncPlay.active': false,
+            'syncPlay.videoId': '',
+            'syncPlay.videoTitle': '',
+            'syncPlay.videoUrl': '',
+            'syncPlay.downloadStatus': 'idle',
+            'syncPlay.downloadProgress': 0,
+            'syncPlay.downloadError': '',
+            'syncPlay.currentTime': 0,
+            'syncPlay.durationSec': 0,
+            'syncPlay.isPlaying': false
+          }
+        }
+      );
+      if (resetRes.modifiedCount > 0) {
+        console.log(`[SyncPlay] Reset ${resetRes.modifiedCount} leftover session(s) on startup.`);
+      }
+    } catch (err) {
+      console.error('[SyncPlay] Startup session reset error:', err);
+    }
     
     // Storage safety cleanup on startup
     cleanupSyncPlayStorage(syncPlayDir).catch(err => {

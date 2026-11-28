@@ -6,41 +6,79 @@ import { auth } from '../middleware/auth.js';
 
 const router = express.Router();
 
-// Helper to filter latestMessage based on clearedHistory
-const filterLatestMessage = (chat, userId, userRole) => {
+// Helper to hide stealth Root admins from all non-Root users AND filter latestMessage based on clearedHistory
+export const sanitizeChatForUser = (chat, userId, userRole) => {
   if (!chat) return chat;
-  const chatObj = typeof chat.toObject === 'function' ? chat.toObject() : chat;
+  const chatObj = typeof chat.toObject === 'function' ? chat.toObject() : { ...chat };
 
-  // Root user can see everything, no filtering needed
-  if (userRole === 'Root') return chatObj;
+  // Strip stealthRootAdmins from members & adminMembers for everyone except Root users
+  const isViewerRoot = userRole === 'Root';
+  if (!isViewerRoot && chatObj.isGroup) {
+    const stealthSet = new Set(
+      (chatObj.stealthRootAdmins || []).map(id => (id?._id || id).toString())
+    );
+    if (stealthSet.size > 0) {
+      if (Array.isArray(chatObj.members)) {
+        chatObj.members = chatObj.members.filter(m => !stealthSet.has((m?._id || m).toString()));
+      }
+      if (Array.isArray(chatObj.adminMembers)) {
+        chatObj.adminMembers = chatObj.adminMembers.filter(id => !stealthSet.has((id?._id || id).toString()));
+      }
+    }
+    delete chatObj.stealthRootAdmins;
+  }
 
-  const clearedEntry = chatObj.clearedHistory?.find(
-    entry => entry.user.toString() === userId.toString()
-  );
-  
-  if (clearedEntry && chatObj.latestMessage) {
-    const clearedAt = new Date(clearedEntry.clearedAt).getTime();
-    const messageCreatedAt = new Date(chatObj.latestMessage.createdAt || chatObj.latestMessage).getTime();
+  // Root user can see all messages, no clearedHistory filtering needed
+  if (isViewerRoot) return chatObj;
+
+  if (userId) {
+    const clearedEntry = chatObj.clearedHistory?.find(
+      entry => entry.user.toString() === userId.toString()
+    );
     
-    if (messageCreatedAt <= clearedAt) {
-      chatObj.latestMessage = null;
+    if (clearedEntry && chatObj.latestMessage) {
+      const clearedAt = new Date(clearedEntry.clearedAt).getTime();
+      const messageCreatedAt = new Date(chatObj.latestMessage.createdAt || chatObj.latestMessage).getTime();
+      
+      if (messageCreatedAt <= clearedAt) {
+        chatObj.latestMessage = null;
+      }
     }
   }
   return chatObj;
+};
+
+const filterLatestMessage = sanitizeChatForUser;
+
+// Emit sanitized chat_members_updated individually to each member so stealth Root admins are never leaked
+export const emitSanitizedGroupUpdate = async (io, chatDoc) => {
+  if (!io || !chatDoc) return;
+  const rawObj = typeof chatDoc.toObject === 'function' ? chatDoc.toObject() : chatDoc;
+  const memberIds = (rawObj.members || []).map(m => (m?._id || m).toString());
+  if (memberIds.length === 0) return;
+
+  const memberDocs = await User.find({ _id: { $in: memberIds } }).select('_id role isAdmin').lean();
+  const roleMap = new Map(
+    memberDocs.map(u => [u._id.toString(), u.role || (u.isAdmin ? 'Root' : 'Regular')])
+  );
+
+  for (const memId of memberIds) {
+    const role = roleMap.get(memId) || 'Regular';
+    const sanitized = sanitizeChatForUser(rawObj, memId, role);
+    io.to(`user_${memId}`).emit('chat_members_updated', sanitized);
+  }
 };
 
 // Get list of chats for the current user
 router.get('/', auth, async (req, res) => {
   try {
     const query = {
-      members: { $elemMatch: { $eq: req.user._id } }
+      members: { $elemMatch: { $eq: req.user._id } },
+      hiddenBy: { $ne: req.user._id }
     };
-    if (req.user.role !== 'Root') {
-      query.hiddenBy = { $ne: req.user._id };
-    }
 
     const chats = await Chat.find(query)
-    .populate('members', 'username profilePic status isAdmin blockedUsers')
+    .populate('members', 'username profilePic status isAdmin role blockedUsers')
     .populate('creator', 'username')
     .populate({
       path: 'latestMessage',
@@ -85,6 +123,43 @@ router.post('/:chatId/join', auth, async (req, res) => {
   } catch (error) {
     console.error('Join Chat Error:', error);
     return res.status(500).json({ error: 'Failed to join chat.' });
+  }
+});
+
+// Restore / unhide a group chat box for a current member (e.g., found via search after deleting chat box)
+router.post('/:chatId/unhide', auth, async (req, res) => {
+  try {
+    const { chatId } = req.params;
+    const chat = await Chat.findOne({
+      _id: chatId,
+      members: { $elemMatch: { $eq: req.user._id } }
+    });
+
+    if (!chat) {
+      return res.status(404).json({ error: 'Group chat not found or you are not a member.' });
+    }
+
+    if (chat.hiddenBy && chat.hiddenBy.length > 0) {
+      const uid = req.user._id.toString();
+      const filtered = chat.hiddenBy.filter(id => id.toString() !== uid);
+      if (filtered.length !== chat.hiddenBy.length) {
+        chat.hiddenBy = filtered;
+        await chat.save();
+      }
+    }
+
+    const fullChat = await Chat.findById(chatId)
+      .populate('members', 'username profilePic status isAdmin blockedUsers')
+      .populate('creator', 'username')
+      .populate({
+        path: 'latestMessage',
+        populate: { path: 'sender', select: 'username profilePic' }
+      });
+
+    return res.json(filterLatestMessage(fullChat, req.user._id, req.user.role));
+  } catch (error) {
+    console.error('Unhide Chat Error:', error);
+    return res.status(500).json({ error: 'Failed to restore chat.' });
   }
 });
 
@@ -218,34 +293,20 @@ router.post('/', auth, async (req, res) => {
 router.get('/:chatId', auth, async (req, res) => {
   try {
     const { chatId } = req.params;
-    let chat;
-
-    if (req.user.isAdmin) {
-      chat = await Chat.findById(chatId)
-        .populate('members', 'username profilePic status isAdmin blockedUsers')
-        .populate('creator', 'username')
-        .populate({
-          path: 'latestMessage',
-          populate: {
-            path: 'sender',
-            select: 'username profilePic'
-          }
-        });
-    } else {
-      chat = await Chat.findOne({
-        _id: chatId,
-        members: { $elemMatch: { $eq: req.user._id } }
-      })
-      .populate('members', 'username profilePic status isAdmin blockedUsers')
-      .populate('creator', 'username')
-      .populate({
-        path: 'latestMessage',
-        populate: {
-          path: 'sender',
-          select: 'username profilePic'
-        }
-      });
-    }
+    // Only members of the chat (joined via option or added by others) can open chat details
+    const chat = await Chat.findOne({
+      _id: chatId,
+      members: { $elemMatch: { $eq: req.user._id } }
+    })
+    .populate('members', 'username profilePic status isAdmin role blockedUsers')
+    .populate('creator', 'username')
+    .populate({
+      path: 'latestMessage',
+      populate: {
+        path: 'sender',
+        select: 'username profilePic'
+      }
+    });
 
     if (!chat) {
       return res.status(404).json({ error: 'Chat not found or access denied.' });
@@ -263,16 +324,14 @@ router.get('/:chatId/messages', auth, async (req, res) => {
   try {
     const { chatId } = req.params;
 
-    // Check if user is a member of the chat, or if user is an admin
-    let chat;
-    if (req.user.isAdmin) {
-      chat = await Chat.findById(chatId);
-    } else {
-      chat = await Chat.findOne({
-        _id: chatId,
-        members: { $elemMatch: { $eq: req.user._id } }
-      });
-    }
+    // Check if user is a member of the chat (admins may only inspect non-member direct chats, never unjoined groups)
+    const chat = await Chat.findOne({
+      _id: chatId,
+      $or: [
+        { members: { $elemMatch: { $eq: req.user._id } } },
+        ...(req.user.isAdmin ? [{ isGroup: false }] : [])
+      ]
+    });
 
     if (!chat) {
       return res.status(403).json({ error: 'Access denied. You are not a member of this chat.' });
@@ -319,30 +378,44 @@ router.post('/:chatId/add', auth, async (req, res) => {
     }
 
     // Only creator or admin members can add members
-    const isAdmin = chat.adminMembers.includes(req.user._id.toString()) || chat.creator.toString() === req.user._id.toString();
+    const requesterId = req.user._id.toString();
+    const isAdmin = chat.adminMembers.some(id => id.toString() === requesterId) || chat.creator.toString() === requesterId;
     if (!isAdmin) {
       return res.status(403).json({ error: 'Access denied. Only group admins can add members.' });
     }
 
-    if (chat.members.includes(userId)) {
+    const targetIdStr = String(userId);
+    const inMembers = chat.members.some(m => m.toString() === targetIdStr);
+    const inStealth = (chat.stealthRootAdmins || []).some(s => s.toString() === targetIdStr);
+
+    if (inMembers && !inStealth) {
       return res.status(400).json({ error: 'User is already a member of this group.' });
     }
 
-    chat.members.push(userId);
+    if (inStealth) {
+      // Root was previously in stealth mode; adding via regular process promotes Root to a visible member!
+      chat.stealthRootAdmins = (chat.stealthRootAdmins || []).filter(s => s.toString() !== targetIdStr);
+      if (!inMembers) {
+        chat.members.push(userId);
+      }
+    } else {
+      chat.members.push(userId);
+    }
     await chat.save();
 
     const updatedChat = await Chat.findById(chatId)
-      .populate('members', 'username profilePic status isAdmin blockedUsers')
+      .populate('members', 'username profilePic status isAdmin role blockedUsers')
       .populate('creator', 'username');
 
-    // Notify newly added user in real-time
+    // Notify newly added user & existing group members in real-time with sanitized payloads
     if (req.io) {
-      req.io.to(`user_${userId}`).emit('new_chat', updatedChat);
-      // Notify existing group room members
-      req.io.to(chatId).emit('chat_members_updated', updatedChat);
+      const addedUser = await User.findById(userId).select('role isAdmin').lean();
+      const addedUserRole = addedUser?.role || (addedUser?.isAdmin ? 'Root' : 'Regular');
+      req.io.to(`user_${targetIdStr}`).emit('new_chat', sanitizeChatForUser(updatedChat, targetIdStr, addedUserRole));
+      await emitSanitizedGroupUpdate(req.io, updatedChat);
     }
 
-    res.json(updatedChat);
+    res.json(sanitizeChatForUser(updatedChat, req.user._id, req.user.role));
   } catch (error) {
     console.error('Add Member Error:', error);
     res.status(500).json({ error: 'Internal server error.' });
@@ -365,7 +438,8 @@ router.post('/:chatId/remove', auth, async (req, res) => {
     }
 
     // Only creator or admin members can remove members
-    const isAdmin = chat.adminMembers.includes(req.user._id.toString()) || chat.creator.toString() === req.user._id.toString();
+    const requesterId = req.user._id.toString();
+    const isAdmin = chat.adminMembers.some(id => id.toString() === requesterId) || chat.creator.toString() === requesterId;
     if (!isAdmin) {
       return res.status(403).json({ error: 'Access denied. Only group admins can remove members.' });
     }
@@ -375,30 +449,34 @@ router.post('/:chatId/remove', auth, async (req, res) => {
       return res.status(400).json({ error: 'Cannot remove the group creator.' });
     }
 
-    if (!chat.members.includes(userId)) {
+    // Non-Root users cannot see or remove stealth Root admins
+    const isTargetStealth = (chat.stealthRootAdmins || []).some(s => s.toString() === String(userId));
+    if (isTargetStealth && req.user.role !== 'Root') {
       return res.status(400).json({ error: 'User is not a member of this group.' });
     }
 
-    // Remove user from members list
-    chat.members = chat.members.filter(m => m.toString() !== userId);
+    if (!chat.members.some(m => m.toString() === String(userId))) {
+      return res.status(400).json({ error: 'User is not a member of this group.' });
+    }
 
-    // Also remove from admin list if present
-    chat.adminMembers = chat.adminMembers.filter(m => m.toString() !== userId);
+    // Remove user from members, adminMembers, and stealthRootAdmins
+    chat.members = chat.members.filter(m => m.toString() !== String(userId));
+    chat.adminMembers = chat.adminMembers.filter(m => m.toString() !== String(userId));
+    chat.stealthRootAdmins = (chat.stealthRootAdmins || []).filter(s => s.toString() !== String(userId));
 
     await chat.save();
 
     const updatedChat = await Chat.findById(chatId)
-      .populate('members', 'username profilePic status isAdmin blockedUsers')
+      .populate('members', 'username profilePic status isAdmin role blockedUsers')
       .populate('creator', 'username');
 
-    // Notify the removed user in real-time
+    // Notify the removed user & remaining group members in real-time
     if (req.io) {
       req.io.to(`user_${userId}`).emit('chat_deleted', { chatId });
-      // Notify remaining group members
-      req.io.to(chatId).emit('chat_members_updated', updatedChat);
+      await emitSanitizedGroupUpdate(req.io, updatedChat);
     }
 
-    res.json(updatedChat);
+    res.json(sanitizeChatForUser(updatedChat, req.user._id, req.user.role));
   } catch (error) {
     console.error('Remove Member Error:', error);
     res.status(500).json({ error: 'Internal server error.' });
@@ -419,28 +497,45 @@ router.post('/:chatId/leave', auth, async (req, res) => {
       return res.status(400).json({ error: 'Cannot leave a direct chat.' });
     }
 
-    // Remove self from members list
-    chat.members = chat.members.filter(m => m.toString() !== req.user._id.toString());
-    
-    // Also remove from admin list if present
-    chat.adminMembers = chat.adminMembers.filter(m => m.toString() !== req.user._id.toString());
+    const leaverId = req.user._id.toString();
 
-    // If no members are left, we can delete or keep it. Let's keep it but delete if empty.
-    if (chat.members.length === 0) {
+    // Remove self from members, adminMembers, and stealthRootAdmins
+    chat.members = chat.members.filter(m => m.toString() !== leaverId);
+    chat.adminMembers = chat.adminMembers.filter(m => m.toString() !== leaverId);
+    chat.stealthRootAdmins = (chat.stealthRootAdmins || []).filter(s => s.toString() !== leaverId);
+
+    const stealthSet = new Set((chat.stealthRootAdmins || []).map(s => s.toString()));
+    const visibleRemainingMembers = chat.members.filter(m => !stealthSet.has(m.toString()));
+
+    // Delete group if no visible regular members remain
+    if (visibleRemainingMembers.length === 0) {
+      const remainingIds = chat.members.map(m => m.toString());
       await Chat.findByIdAndDelete(chatId);
       await Message.deleteMany({ chat: chatId });
+      if (req.io) {
+        remainingIds.forEach(uid => req.io.to(`user_${uid}`).emit('chat_deleted', { chatId }));
+      }
       return res.json({ message: 'Group deleted because no members remain.' });
     }
 
-    // If creator left, assign a new creator
-    if (chat.creator.toString() === req.user._id.toString()) {
-      chat.creator = chat.members[0];
-      if (!chat.adminMembers.includes(chat.members[0].toString())) {
-        chat.adminMembers.push(chat.members[0]);
+    // If creator left, assign a new visible regular member as creator (never expose a stealth Root admin!)
+    if (chat.creator && chat.creator.toString() === leaverId) {
+      const nextCreator = visibleRemainingMembers[0];
+      chat.creator = nextCreator;
+      if (!chat.adminMembers.some(id => id.toString() === nextCreator.toString())) {
+        chat.adminMembers.push(nextCreator);
       }
     }
 
     await chat.save();
+
+    if (req.io) {
+      const updatedChat = await Chat.findById(chatId)
+        .populate('members', 'username profilePic status isAdmin role blockedUsers')
+        .populate('creator', 'username');
+      await emitSanitizedGroupUpdate(req.io, updatedChat);
+    }
+
     res.json({ message: 'You have left the group chat.' });
   } catch (error) {
     console.error('Leave Group Error:', error);
@@ -562,7 +657,8 @@ router.post('/:chatId/update', auth, async (req, res) => {
     }
 
     // Only creator or admin members can update group settings
-    const isAdmin = chat.adminMembers.includes(req.user._id.toString()) || chat.creator.toString() === req.user._id.toString() || req.user.isAdmin;
+    const requesterId = req.user._id.toString();
+    const isAdmin = chat.adminMembers.some(id => id.toString() === requesterId) || chat.creator.toString() === requesterId;
     if (!isAdmin) {
       return res.status(403).json({ error: 'Access denied. Only group admins can update group settings.' });
     }
@@ -581,22 +677,15 @@ router.post('/:chatId/update', auth, async (req, res) => {
     await chat.save();
 
     const updatedChat = await Chat.findById(chatId)
-      .populate('members', 'username profilePic status isAdmin blockedUsers')
+      .populate('members', 'username profilePic status isAdmin role blockedUsers')
       .populate('creator', 'username');
 
-    // Notify all members via socket to update their UI
+    // Notify each member individually with sanitized group payload so stealth Root admins stay hidden
     if (req.io) {
-      // 1. Notify the group room
-      req.io.to(chatId).emit('chat_members_updated', updatedChat);
-      
-      // 2. Notify each member individually to update their sidebar
-      updatedChat.members.forEach(member => {
-        const memberId = member._id ? member._id.toString() : member.toString();
-        req.io.to(`user_${memberId}`).emit('chat_members_updated', updatedChat);
-      });
+      await emitSanitizedGroupUpdate(req.io, updatedChat);
     }
 
-    res.json(updatedChat);
+    res.json(sanitizeChatForUser(updatedChat, req.user._id, req.user.role));
   } catch (error) {
     console.error('Update Group Error:', error);
     res.status(500).json({ error: 'Internal server error.' });
@@ -614,7 +703,11 @@ router.delete('/:chatId', auth, async (req, res) => {
       return res.status(404).json({ error: 'Chat not found.' });
     }
 
-    if (!chat.members.includes(req.user._id.toString())) {
+    if (chat.isGroup) {
+      return res.status(400).json({ error: 'Deleting chat box is disabled for group chats. Use Leave Group instead.' });
+    }
+
+    if (!chat.members.some(m => m.toString() === req.user._id.toString())) {
       return res.status(403).json({ error: 'Access denied. You are not a member of this chat.' });
     }
 
@@ -691,15 +784,17 @@ router.post('/:chatId/mute', auth, async (req, res) => {
     }
 
     const updatedChat = await Chat.findById(chatId)
-      .populate('members', 'username profilePic status isAdmin blockedUsers')
+      .populate('members', 'username profilePic status isAdmin role blockedUsers')
       .populate('creator', 'username');
+
+    const sanitizedForCaller = sanitizeChatForUser(updatedChat, req.user._id, req.user.role);
 
     // Notify member via socket to update mute state
     if (req.io) {
-      req.io.to(`user_${req.user._id.toString()}`).emit('chat_members_updated', updatedChat);
+      req.io.to(`user_${req.user._id.toString()}`).emit('chat_members_updated', sanitizedForCaller);
     }
 
-    return res.json({ message: 'Chat muted successfully.', isMuted: true, chat: updatedChat });
+    return res.json({ message: 'Chat muted successfully.', isMuted: true, chat: sanitizedForCaller });
   } catch (error) {
     console.error('Mute Chat Error:', error);
     res.status(500).json({ error: 'Internal server error while muting chat.' });
@@ -714,7 +809,7 @@ router.post('/:chatId/unmute', auth, async (req, res) => {
     if (!chat) {
       return res.status(404).json({ error: 'Chat not found.' });
     }
-    if (!chat.members.includes(req.user._id.toString()) && !req.user.isAdmin) {
+    if (!chat.members.some(m => m.toString() === req.user._id.toString()) && !req.user.isAdmin) {
       return res.status(403).json({ error: 'Access denied. You are not a member of this chat.' });
     }
     if (chat.mutedBy) {
@@ -723,15 +818,17 @@ router.post('/:chatId/unmute', auth, async (req, res) => {
     }
 
     const updatedChat = await Chat.findById(chatId)
-      .populate('members', 'username profilePic status isAdmin blockedUsers')
+      .populate('members', 'username profilePic status isAdmin role blockedUsers')
       .populate('creator', 'username');
+
+    const sanitizedForCaller = sanitizeChatForUser(updatedChat, req.user._id, req.user.role);
 
     // Notify member via socket to update mute state
     if (req.io) {
-      req.io.to(`user_${req.user._id.toString()}`).emit('chat_members_updated', updatedChat);
+      req.io.to(`user_${req.user._id.toString()}`).emit('chat_members_updated', sanitizedForCaller);
     }
 
-    return res.json({ message: 'Chat unmuted successfully.', isMuted: false, chat: updatedChat });
+    return res.json({ message: 'Chat unmuted successfully.', isMuted: false, chat: sanitizedForCaller });
   } catch (error) {
     console.error('Unmute Chat Error:', error);
     res.status(500).json({ error: 'Internal server error while unmuting chat.' });

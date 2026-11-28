@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   LiveKitRoom, 
   RoomAudioRenderer, 
@@ -7,9 +8,9 @@ import {
   useIsSpeaking,
   useMediaDeviceSelect
 } from '@livekit/components-react';
-import { Mic, MicOff, Phone, Minimize2, Maximize2, Users, Volume2, AlertCircle, ChevronUp, Check } from 'lucide-react';
+import { Mic, MicOff, Phone, Minimize2, Maximize2, Users, Volume2, AlertCircle, AlertTriangle, ChevronUp, Check } from 'lucide-react';
 
-function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicError, isMini }) {
+function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicError, isMini, isMobileCompact = false, disabledMic = false }) {
   const { localParticipant, isMicrophoneEnabled } = useLocalParticipant();
   const { devices, activeDeviceId, setActiveMediaDevice } = useMediaDeviceSelect({ kind: 'audioinput' });
   const [showDeviceMenu, setShowDeviceMenu] = useState(false);
@@ -38,14 +39,17 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
     }
   };
 
+  const btnSize = isMobileCompact ? '36px' : isMinimized ? '36px' : '48px';
+  const iconSize = isMobileCompact ? 16 : isMinimized ? 18 : 22;
+
   return (
     <div style={{
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
-      gap: '12px'
+      gap: isMobileCompact ? '4px' : '12px'
     }}>
-      {micError && (
+      {micError && !isMobileCompact && !disabledMic && (
         <div style={{
           display: 'flex',
           alignItems: 'center',
@@ -66,24 +70,27 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: '16px',
+        gap: isMobileCompact ? '10px' : '16px',
         marginTop: isMinimized ? '0' : '8px'
       }}>
         <div ref={deviceMenuRef} style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
           <div style={{
             display: 'flex',
             alignItems: 'center',
-            backgroundColor: isMicrophoneEnabled ? '#2563eb' : '#e11d48',
-            border: isMicrophoneEnabled ? '1px solid #2563eb' : '1px solid #e11d48',
+            backgroundColor: disabledMic ? '#232325' : isMicrophoneEnabled ? '#0d9488' : '#e11d48',
+            border: disabledMic ? '1px solid rgba(237, 237, 237, 0.12)' : isMicrophoneEnabled ? '1px solid #0d9488' : '1px solid #e11d48',
             borderRadius: '24px',
+            opacity: disabledMic ? 0.55 : 1,
             transition: 'all 0.2s',
             boxShadow: 'none'
           }}>
             <button
-              onClick={toggleMic}
+              type="button"
+              onClick={disabledMic ? undefined : toggleMic}
+              disabled={disabledMic}
               style={{
-                width: isMinimized ? '36px' : '48px',
-                height: isMinimized ? '36px' : '48px',
+                width: btnSize,
+                height: btnSize,
                 borderRadius: '50%',
                 backgroundColor: 'transparent',
                 border: 'none',
@@ -91,20 +98,21 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                cursor: 'pointer',
+                cursor: disabledMic ? 'not-allowed' : 'pointer',
               }}
-              title={isMicrophoneEnabled ? 'Mute Microphone' : 'Unmute Microphone'}
+              title={disabledMic ? 'Voice room unavailable' : isMicrophoneEnabled ? 'Mute Microphone' : 'Unmute Microphone'}
             >
-              {isMicrophoneEnabled ? <Mic size={isMinimized ? 18 : 22} /> : <MicOff size={isMinimized ? 18 : 22} />}
+              {!disabledMic && isMicrophoneEnabled ? <Mic size={iconSize} /> : <MicOff size={iconSize} />}
             </button>
-            {!isMinimized && (
+            {!isMinimized && !disabledMic && (
               <>
-                <div style={{ width: '1px', height: '24px', backgroundColor: 'rgba(147, 197, 253, 0.25)' }} />
+                <div style={{ width: '1px', height: '24px', backgroundColor: 'rgba(45, 212, 191, 0.25)' }} />
                 <button
+                  type="button"
                   onClick={() => setShowDeviceMenu(!showDeviceMenu)}
                   style={{
                     width: '32px',
-                    height: isMinimized ? '36px' : '48px',
+                    height: btnSize,
                     borderTopRightRadius: '24px',
                     borderBottomRightRadius: '24px',
                     backgroundColor: 'transparent',
@@ -130,8 +138,8 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
               left: '50%',
               transform: 'translateX(-50%)',
               marginBottom: '12px',
-              backgroundColor: '#081126',
-              border: '1px solid #16264c',
+              backgroundColor: '#141415',
+              border: '1px solid rgba(237, 237, 237, 0.08)',
               borderRadius: '14px',
               padding: '8px',
               width: 'max-content',
@@ -150,6 +158,7 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
               ) : (
                 devices.map(device => (
                   <button
+                    type="button"
                     key={device.deviceId}
                     onClick={() => {
                       setActiveMediaDevice(device.deviceId);
@@ -169,11 +178,11 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
                       textAlign: 'left',
                       width: '100%'
                     }}
-                    onMouseEnter={(e) => e.target.style.backgroundColor = '#11224a'}
+                    onMouseEnter={(e) => e.target.style.backgroundColor = '#232325'}
                     onMouseLeave={(e) => e.target.style.backgroundColor = 'transparent'}
                   >
                     <div style={{ width: '16px', flexShrink: 0, display: 'flex', justifyContent: 'center' }}>
-                      {activeDeviceId === device.deviceId && <Check size={14} color="#60a5fa" />}
+                      {activeDeviceId === device.deviceId && <Check size={14} color="#2dd4bf" />}
                     </div>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {device.label || 'Default Microphone'}
@@ -188,10 +197,11 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
         {!isMini && (
           <>
             <button
+              type="button"
               onClick={onLeave}
               style={{
-                width: isMinimized ? '36px' : '48px',
-                height: isMinimized ? '36px' : '48px',
+                width: btnSize,
+                height: btnSize,
                 borderRadius: '50%',
                 backgroundColor: '#e11d48',
                 border: '1px solid #e11d48',
@@ -205,17 +215,18 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
               }}
               title="Leave Voice Call"
             >
-              <Phone size={isMinimized ? 18 : 22} style={{ transform: 'rotate(135deg)' }} />
+              <Phone size={iconSize} style={{ transform: 'rotate(135deg)' }} />
             </button>
 
             <button
+              type="button"
               onClick={() => setIsMinimized(!isMinimized)}
               style={{
-                width: isMinimized ? '36px' : '48px',
-                height: isMinimized ? '36px' : '48px',
+                width: btnSize,
+                height: btnSize,
                 borderRadius: '50%',
-                backgroundColor: '#0b1631',
-                border: '1px solid #16264c',
+                backgroundColor: '#19191b',
+                border: '1px solid rgba(237, 237, 237, 0.08)',
                 color: '#ffffff',
                 display: 'flex',
                 alignItems: 'center',
@@ -225,7 +236,7 @@ function CallControls({ onLeave, isMinimized, setIsMinimized, micError, setMicEr
               }}
               title={isMinimized ? "Expand Controls" : "Minimize"}
             >
-              {isMinimized ? <Maximize2 size={isMinimized ? 18 : 22} /> : <Minimize2 size={isMinimized ? 18 : 22} />}
+              {isMinimized ? <Maximize2 size={iconSize} /> : <Minimize2 size={iconSize} />}
             </button>
           </>
         )}
@@ -257,11 +268,11 @@ function ParticipantCard({ participant, isLocal = false }) {
         width: '72px',
         height: '72px',
         borderRadius: '50%',
-        background: '#11224a',
+        background: '#232325',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        border: isSpeaking ? '3px solid #22c55e' : '2px solid #1e3366',
+        border: isSpeaking ? '3px solid #22c55e' : '2px solid rgba(237, 237, 237, 0.14)',
         boxShadow: 'none',
         transition: 'all 0.25s ease'
       }}>
@@ -308,7 +319,366 @@ function ParticipantCard({ participant, isLocal = false }) {
   );
 }
 
-function RoomContent({ onLeave, chatName, isMini }) {
+function CallCardSurface({
+  chatName,
+  participantCount,
+  participants = [],
+  durationFormatted,
+  hasError,
+  errorMessage,
+  isMinimized,
+  setIsMinimized,
+  isMini,
+  isMobile,
+  portalTarget,
+  controlsElement
+}) {
+  const statusIndicator = hasError ? (
+    <AlertTriangle
+      size={isMobile ? 17 : 16}
+      color="#f43f5e"
+      style={{ flexShrink: 0 }}
+      title={errorMessage || 'Voice connection error'}
+    />
+  ) : (
+    <div
+      style={{
+        width: '10px',
+        height: '10px',
+        borderRadius: '50%',
+        backgroundColor: '#22c55e',
+        animation: 'pulse 1.5s infinite',
+        flexShrink: 0
+      }}
+    />
+  );
+
+  if (isMinimized) {
+    if (!portalTarget) return null;
+
+    if (isMobile) {
+      return createPortal(
+        <div className="mobile-voice-call-bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden', flex: 1, minWidth: 0 }}>
+            {statusIndicator}
+            <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                <span style={{ fontSize: '13.5px', fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--text-primary)' }}>
+                  {chatName || 'Voice Call'}
+                </span>
+                {!hasError && (
+                  <span style={{ fontSize: '11px', backgroundColor: 'var(--bg-tertiary)', border: '1px solid var(--glass-border-strong)', padding: '1px 7px', borderRadius: '10px', display: 'inline-flex', alignItems: 'center', gap: '3px', color: 'var(--text-secondary)', flexShrink: 0 }}>
+                    <Users size={10} />
+                    {participantCount}
+                  </span>
+                )}
+              </div>
+              <span
+                style={{
+                  fontSize: '11.5px',
+                  color: hasError ? '#f87171' : 'var(--text-muted)',
+                  fontVariantNumeric: 'tabular-nums',
+                  marginTop: '1px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis'
+                }}
+                title={hasError ? (errorMessage || 'LiveKit error') : undefined}
+              >
+                {durationFormatted}{hasError ? ' • LiveKit Error' : ''}
+              </span>
+            </div>
+          </div>
+          <div style={{ flexShrink: 0 }}>
+            {controlsElement}
+          </div>
+        </div>,
+        portalTarget
+      );
+    }
+
+    if (isMini) {
+      return createPortal(
+        <div style={{
+          height: '68px',
+          minHeight: '68px',
+          boxSizing: 'border-box',
+          background: 'var(--bg-secondary)',
+          borderTop: '1px solid var(--glass-border)',
+          padding: '0 8px',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          position: 'relative',
+          flexShrink: 0
+        }}>
+          <div
+            style={{
+              position: 'absolute',
+              top: '7px',
+              right: '7px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+            title={hasError ? (errorMessage || 'Connection Error') : 'Voice Call Active'}
+          >
+            {hasError ? (
+              <AlertTriangle size={13} color="#f43f5e" />
+            ) : (
+              <div style={{
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
+                backgroundColor: '#22c55e',
+                animation: 'pulse 1.5s infinite',
+              }} />
+            )}
+          </div>
+          {controlsElement}
+        </div>,
+        portalTarget
+      );
+    }
+
+    return createPortal(
+      <div style={{
+        height: '68px',
+        minHeight: '68px',
+        boxSizing: 'border-box',
+        background: 'var(--bg-secondary)',
+        borderTop: '1px solid var(--glass-border)',
+        color: 'var(--text-primary)',
+        padding: '0 16px',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '12px',
+        flexShrink: 0
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden', flex: 1 }}>
+          {statusIndicator}
+          <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ fontSize: '13px', fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {chatName || 'Voice Call'}
+              </span>
+              {!hasError && (
+                <span style={{ fontSize: '11px', backgroundColor: '#1f1f22', border: '1px solid rgba(237, 237, 237, 0.14)', padding: '2px 6px', borderRadius: '10px', display: 'flex', alignItems: 'center', gap: '3px', color: '#e2e8f0' }}>
+                  <Users size={10} />
+                  {participantCount}
+                </span>
+              )}
+            </div>
+            <span
+              style={{
+                fontSize: '11px',
+                color: hasError ? '#f87171' : '#94a3b8',
+                fontVariantNumeric: 'tabular-nums',
+                marginTop: '2px',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis'
+              }}
+              title={hasError ? (errorMessage || 'LiveKit error') : undefined}
+            >
+              {durationFormatted}{hasError ? ' • Error' : ''}
+            </span>
+          </div>
+        </div>
+        <div style={{ flexShrink: 0 }}>
+          {controlsElement}
+        </div>
+      </div>,
+      portalTarget
+    );
+  }
+
+  return createPortal(
+    <div style={{
+      position: 'fixed',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: 'rgba(3, 7, 18, 0.8)',
+      zIndex: 99999,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: '16px'
+    }}>
+      <div style={{
+        backgroundColor: '#141415',
+        color: '#ffffff',
+        borderRadius: '24px',
+        padding: isMobile ? '22px 18px' : '28px 32px',
+        width: '100%',
+        maxWidth: '480px',
+        border: '1px solid rgba(237, 237, 237, 0.08)',
+        boxShadow: 'none',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center'
+      }}>
+        {/* Header */}
+        <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', color: hasError ? '#f43f5e' : '#22c55e', fontSize: '13px', fontWeight: '600', marginBottom: '4px' }}>
+            {hasError ? <AlertTriangle size={16} /> : <Users size={16} />}
+            <span>{hasError ? 'Connection Error' : `Connected (${participantCount})`}</span>
+          </div>
+          <h3 style={{ margin: 0, fontSize: isMobile ? '18px' : '20px', fontWeight: '700' }}>
+            {chatName || 'Voice Call'}
+          </h3>
+          <span style={{ fontSize: '13px', color: hasError ? '#f87171' : '#94a3b8' }}>
+            {hasError ? (errorMessage || 'Unable to connect to LiveKit voice server.') : durationFormatted}
+          </span>
+        </div>
+
+        {/* Participants Grid */}
+        <div style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: isMobile ? '16px' : '24px',
+          minHeight: '120px',
+          maxHeight: '50dvh',
+          overflowY: 'auto',
+          width: '100%',
+          padding: '16px',
+          backgroundColor: '#0f0f10',
+          border: '1px solid rgba(237, 237, 237, 0.08)',
+          boxShadow: 'none',
+          borderRadius: '16px',
+          marginBottom: '16px'
+        }}>
+          {hasError && participants.length === 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', color: '#94a3b8', fontSize: '13px', textAlign: 'center' }}>
+              <AlertTriangle size={28} color="#f43f5e" />
+              <span>Voice server unreachable right now.</span>
+            </div>
+          ) : (
+            participants.map(p => (
+              <ParticipantCard key={p.sid} participant={p} isLocal={p.isLocal} />
+            ))
+          )}
+        </div>
+
+        <div style={{ marginTop: '12px' }}>
+          {controlsElement}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function DisconnectedErrorCallCard({ chatName, errorMessage, onLeave, isMini, isMobile, portalTarget }) {
+  const [isMinimized, setIsMinimized] = useState(true);
+  const [localMuted, setLocalMuted] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const btnSize = isMobile && isMinimized ? '36px' : isMinimized ? '36px' : '48px';
+  const iconSize = isMobile && isMinimized ? 16 : isMinimized ? 18 : 22;
+
+  useEffect(() => {
+    const timer = setInterval(() => setDuration(prev => prev + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const formatDuration = (secs) => {
+    const mins = Math.floor(secs / 60);
+    const remainder = secs % 60;
+    return `${mins.toString().padStart(2, '0')}:${remainder.toString().padStart(2, '0')}`;
+  };
+
+  const fallbackControls = (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: isMobile && isMinimized ? '10px' : '16px', marginTop: isMinimized ? '0' : '8px' }}>
+      <button
+        type="button"
+        onClick={() => setLocalMuted(prev => !prev)}
+        title={localMuted ? 'Unmute Microphone' : 'Mute Microphone'}
+        style={{
+          width: btnSize,
+          height: btnSize,
+          borderRadius: '50%',
+          backgroundColor: !localMuted ? '#0d9488' : '#e11d48',
+          border: !localMuted ? '1px solid #0d9488' : '1px solid #e11d48',
+          color: '#ffffff',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          cursor: 'pointer'
+        }}
+      >
+        {!localMuted ? <Mic size={iconSize} /> : <MicOff size={iconSize} />}
+      </button>
+
+      {(!isMini || !isMinimized) && (
+        <>
+          <button
+            type="button"
+            onClick={onLeave}
+            style={{
+              width: btnSize,
+              height: btnSize,
+              borderRadius: '50%',
+              backgroundColor: '#e11d48',
+              border: '1px solid #e11d48',
+              color: '#ffffff',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer'
+            }}
+            title="Leave Voice Call"
+          >
+            <Phone size={iconSize} style={{ transform: 'rotate(135deg)' }} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsMinimized(!isMinimized)}
+            style={{
+              width: btnSize,
+              height: btnSize,
+              borderRadius: '50%',
+              backgroundColor: '#19191b',
+              border: '1px solid rgba(237, 237, 237, 0.08)',
+              color: '#ffffff',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer'
+            }}
+            title={isMinimized ? 'Expand Controls' : 'Minimize'}
+          >
+            {isMinimized ? <Maximize2 size={iconSize} /> : <Minimize2 size={iconSize} />}
+          </button>
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <CallCardSurface
+      chatName={chatName}
+      participantCount={1}
+      participants={[]}
+      durationFormatted={formatDuration(duration)}
+      hasError={true}
+      errorMessage={errorMessage}
+      isMinimized={isMinimized}
+      setIsMinimized={setIsMinimized}
+      isMini={isMini}
+      isMobile={isMobile}
+      portalTarget={portalTarget}
+      controlsElement={fallbackControls}
+    />
+  );
+}
+
+function RoomContent({ onLeave, chatName, isMini, isMobile, portalTarget, callError }) {
   const participants = useParticipants();
   const { localParticipant, isMicrophoneEnabled } = useLocalParticipant();
   const [isMinimized, setIsMinimized] = useState(true);
@@ -381,150 +751,67 @@ function RoomContent({ onLeave, chatName, isMini }) {
     return `${mins.toString().padStart(2, '0')}:${remainder.toString().padStart(2, '0')}`;
   };
 
-  if (isMinimized) {
-    if (isMini) {
-      return (
-        <div style={{
-          marginTop: 'auto',
-          background: '#081126',
-          borderTop: '1px solid #16264c',
-          padding: '14px 0',
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          position: 'relative'
-        }}>
-          {/* Green dot indicator for active call */}
-          <div style={{
-            position: 'absolute',
-            top: '8px',
-            right: '8px',
-            width: '8px',
-            height: '8px',
-            borderRadius: '50%',
-            backgroundColor: '#22c55e',
-            animation: 'pulse 1.5s infinite',
-          }} />
-          <CallControls onLeave={onLeave} isMinimized={true} isMini={true} setIsMinimized={setIsMinimized} micError={micError} setMicError={setMicError} />
-        </div>
-      );
-    }
-
-    return (
-      <div style={{
-        marginTop: 'auto', // Pushes it to the bottom of the sidebar flex container
-        background: '#081126',
-        borderTop: '1px solid #16264c',
-        color: '#ffffff',
-        padding: '14px 20px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '12px'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden', flex: 1 }}>
-          <div style={{
-            width: '10px',
-            height: '10px',
-            borderRadius: '50%',
-            backgroundColor: '#22c55e',
-            animation: 'pulse 1.5s infinite',
-            flexShrink: 0
-          }} />
-          <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '13px', fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {chatName || 'Voice Call'}
-              </span>
-              <span style={{ fontSize: '11px', backgroundColor: '#0e1c3c', border: '1px solid #1e3366', padding: '2px 6px', borderRadius: '10px', display: 'flex', alignItems: 'center', gap: '3px', color: '#e2e8f0' }}>
-                <Users size={10} />
-                {participants.length}
-              </span>
-            </div>
-            <span style={{ fontSize: '11px', color: '#94a3b8', fontVariantNumeric: 'tabular-nums', marginTop: '2px' }}>
-              {formatDuration(duration)}
-            </span>
-          </div>
-        </div>
-        <div style={{ flexShrink: 0 }}>
-          <CallControls onLeave={onLeave} isMinimized={true} isMini={false} setIsMinimized={setIsMinimized} micError={micError} setMicError={setMicError} />
-        </div>
-      </div>
-    );
-  }
+  const hasError = Boolean(callError);
+  const controls = (
+    <CallControls
+      onLeave={onLeave}
+      isMinimized={isMinimized}
+      isMini={isMinimized ? isMini : false}
+      isMobileCompact={Boolean(isMobile && isMinimized)}
+      disabledMic={false}
+      setIsMinimized={setIsMinimized}
+      micError={micError}
+      setMicError={setMicError}
+    />
+  );
 
   return (
-    <div style={{
-      position: 'fixed',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      backgroundColor: 'rgba(3, 7, 18, 0.8)',
-      zIndex: 99999,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: '16px'
-    }}>
-      <div style={{
-        backgroundColor: '#081126',
-        color: '#ffffff',
-        borderRadius: '24px',
-        padding: '28px 32px',
-        width: '100%',
-        maxWidth: '480px',
-        border: '1px solid #16264c',
-        boxShadow: 'none',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center'
-      }}>
-        {/* Header */}
-        <div style={{ textAlign: 'center', marginBottom: '24px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', color: '#22c55e', fontSize: '13px', fontWeight: '600', marginBottom: '4px' }}>
-            <Users size={16} />
-            <span>Connected ({participants.length})</span>
-          </div>
-          <h3 style={{ margin: 0, fontSize: '20px', fontWeight: '700' }}>
-            {chatName || 'Voice Call'}
-          </h3>
-          <span style={{ fontSize: '13px', color: '#94a3b8' }}>
-            {formatDuration(duration)}
-          </span>
-        </div>
-
-        {/* Participants Grid */}
-        <div style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: '24px',
-          minHeight: '120px',
-          width: '100%',
-          padding: '16px',
-          backgroundColor: '#050b1a',
-          border: '1px solid #16264c',
-          boxShadow: 'none',
-          borderRadius: '16px',
-          marginBottom: '16px'
-        }}>
-          {participants.map(p => (
-            <ParticipantCard key={p.sid} participant={p} isLocal={p.isLocal} />
-          ))}
-        </div>
-
-        <div style={{ marginTop: '24px' }}>
-          <CallControls onLeave={onLeave} isMinimized={false} isMini={isMini} setIsMinimized={setIsMinimized} micError={micError} setMicError={setMicError} />
-        </div>
-      </div>
-    </div>
+    <CallCardSurface
+      chatName={chatName}
+      participantCount={Math.max(1, participants.length)}
+      participants={participants}
+      durationFormatted={formatDuration(duration)}
+      hasError={hasError}
+      errorMessage={callError}
+      isMinimized={isMinimized}
+      setIsMinimized={setIsMinimized}
+      isMini={isMini}
+      isMobile={isMobile}
+      portalTarget={portalTarget}
+      controlsElement={controls}
+    />
   );
 }
 
-export function VoiceCallRoom({ activeCall, onLeave, isMini }) {
+export function VoiceCallRoom({ activeCall, onLeave, isMini, isMobile = false, portalTarget = null }) {
+  const [runtimeError, setRuntimeError] = useState('');
+  const isLeavingRef = React.useRef(false);
+
+  useEffect(() => {
+    const initialErr = activeCall?.error || '';
+    setRuntimeError(initialErr);
+    isLeavingRef.current = false;
+  }, [activeCall?.chatId, activeCall?.token, activeCall?.url, activeCall?.error]);
+
+  const handleExplicitLeave = () => {
+    isLeavingRef.current = true;
+    onLeave();
+  };
+
   if (!activeCall) return null;
+
+  if (!activeCall.token || !activeCall.url || activeCall.error) {
+    return (
+      <DisconnectedErrorCallCard
+        chatName={activeCall.chatName}
+        errorMessage={activeCall.error || 'Voice connection error'}
+        onLeave={handleExplicitLeave}
+        isMini={isMini}
+        isMobile={isMobile}
+        portalTarget={portalTarget}
+      />
+    );
+  }
 
   return (
     <LiveKitRoom
@@ -533,19 +820,34 @@ export function VoiceCallRoom({ activeCall, onLeave, isMini }) {
       connect={true}
       audio={false}
       video={false}
+      onConnected={() => {
+        setRuntimeError('');
+      }}
       onDisconnected={(reason) => {
         console.log('[LiveKitRoom] Disconnected from room. Reason:', reason);
-        // Only auto-close on explicit disconnect or leave
-        onLeave();
+        // Never auto-close the voice call card on LiveKit disconnect/failure;
+        // keep the call card open and show the error indicator until the user clicks Leave.
+        if (!isLeavingRef.current) {
+          setRuntimeError(prev => prev || 'LiveKit connection lost');
+        }
       }}
       onError={(error) => {
         console.error('[LiveKitRoom] Room Error:', error);
-        alert(`LiveKit Error: ${error?.message || error || 'Room connection error'}`);
+        const errMsg = error?.message || String(error) || 'Voice connection error';
+        setRuntimeError(errMsg);
       }}
       data-lk-theme="default"
+      style={{ display: 'contents' }}
     >
       <RoomAudioRenderer />
-      <RoomContent onLeave={onLeave} chatName={activeCall.chatName} isMini={isMini} />
+      <RoomContent
+        onLeave={handleExplicitLeave}
+        chatName={activeCall.chatName}
+        isMini={isMini}
+        isMobile={isMobile}
+        portalTarget={portalTarget}
+        callError={runtimeError}
+      />
     </LiveKitRoom>
   );
 }

@@ -1,19 +1,22 @@
-import { 
-  loadYtdlpConfig, 
-  getMatchingRule, 
-  getYtdlpTitleArgs, 
+import {
+  loadYtdlpConfig,
+  getMatchingRule,
+  getYtdlpTitleArgs,
   getYtdlpDownloadArgs,
-  getYtdlpBinary 
+  getYtdlpBinary,
+  validateYtdlpConfig,
+  readRawYtdlpConfig
 } from '../src/config/ytdlpConfig.js';
 import assert from 'assert';
 
 console.log('--- Running yt-dlp Configuration Tests ---');
 
-// Test 1: Load config
+// Test 1: Load config and verify cookies feature is removed
 const config = loadYtdlpConfig();
 assert(config, 'Config should be loaded');
 assert(Array.isArray(config.rules), 'Config rules should be an array');
-console.log('✔ Test 1 passed: Config loaded successfully');
+assert.strictEqual(config.cookiesFile, undefined, 'Config should NOT contain cookiesFile');
+console.log('✔ Test 1 passed: Config loaded successfully without cookiesFile');
 
 // Test 2: Match YouTube URL
 const ytRule = getMatchingRule('https://www.youtube.com/watch?v=dQw4w9WgXcQ', config);
@@ -40,33 +43,46 @@ const fallbackRule = getMatchingRule('https://example.com/sample.mp4', config);
 assert.strictEqual(fallbackRule.name, 'Default Fallback', 'Should match Default Fallback rule');
 console.log('✔ Test 6 passed: Unknown platform matched Default Fallback rule');
 
-// Test 7: Verify Title Args for YouTube vs Non-YouTube
+// Test 7: Verify Title Args for YouTube vs Non-YouTube (no --cookies)
 const ytTitleArgs = getYtdlpTitleArgs('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
 assert(ytTitleArgs.includes('--get-title'), 'Title args must include --get-title');
-assert(ytTitleArgs.includes('--js-runtime'), 'YouTube title args should include --js-runtime');
+for (const expectedArg of (ytRule.args || [])) {
+  assert(ytTitleArgs.includes(expectedArg), `YouTube title args should include ${expectedArg}`);
+}
+assert(!ytTitleArgs.includes('--cookies'), 'YouTube title args should NOT include --cookies');
 
 const vimeoTitleArgs = getYtdlpTitleArgs('https://vimeo.com/123456789');
 assert(vimeoTitleArgs.includes('--get-title'), 'Vimeo title args must include --get-title');
-assert(!vimeoTitleArgs.includes('--js-runtime'), 'Vimeo title args should NOT include --js-runtime');
 assert(!vimeoTitleArgs.includes('--cookies'), 'Vimeo title args should NOT include --cookies');
-console.log('✔ Test 7 passed: Title args generated correctly per domain');
+console.log('✔ Test 7 passed: Title args generated correctly per domain without cookies');
 
-// Test 8: Download Args for YouTube vs Non-YouTube
+// Test 8: Download Args for YouTube vs Non-YouTube (no --cookies)
 const ytDlArgs = getYtdlpDownloadArgs('https://www.youtube.com/watch?v=dQw4w9WgXcQ', '/tmp/yt.mp4');
 assert(ytDlArgs.includes('/tmp/yt.mp4'), 'YouTube download args must include output path');
 assert(ytDlArgs.includes('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'YouTube download args must include download URL');
-assert(ytDlArgs.includes('--js-runtime'), 'YouTube download args must include --js-runtime');
+for (const expectedArg of (ytRule.args || [])) {
+  assert(ytDlArgs.includes(expectedArg), `YouTube download args must include ${expectedArg}`);
+}
+assert(!ytDlArgs.includes('--cookies'), 'YouTube download args should NOT include --cookies');
 
 const vimeoDlArgs = getYtdlpDownloadArgs('https://vimeo.com/123456789', '/tmp/vimeo.mp4');
 assert(vimeoDlArgs.includes('/tmp/vimeo.mp4'), 'Vimeo download args must include output path');
 assert(vimeoDlArgs.includes('--remux-video'), 'Download args must include --remux-video');
-assert(!vimeoDlArgs.includes('--js-runtime'), 'Vimeo download args should NOT include --js-runtime');
+assert(!vimeoDlArgs.includes('--js-runtimes'), 'Vimeo download args should NOT include --js-runtimes');
 assert(!vimeoDlArgs.includes('--cookies'), 'Vimeo download args should NOT include --cookies');
-console.log('✔ Test 8 passed: Download args generated correctly per domain');
+console.log('✔ Test 8 passed: Download args generated correctly per domain without cookies');
 
 // Test 9: Binary lookup
 const binary = getYtdlpBinary();
 assert.strictEqual(binary, 'yt-dlp', 'Default binary should be yt-dlp');
 console.log('✔ Test 9 passed: Binary lookup correct');
 
-console.log('\n✅ All 9 yt-dlp config tests passed successfully!');
+// Test 10: Raw config read & schema validation
+const raw = readRawYtdlpConfig();
+assert(raw.content && raw.filename === 'ytdlp-config.json', 'Raw config should be readable');
+assert.strictEqual(validateYtdlpConfig(JSON.parse(raw.content)), null, 'Current config should validate cleanly');
+assert(validateYtdlpConfig({ rules: [{ name: 'BadRegex', patterns: ['[invalid'] }] }), 'Invalid regex should fail validation');
+assert(validateYtdlpConfig([]), 'Array root should fail validation');
+console.log('✔ Test 10 passed: Raw read & schema validation work correctly');
+
+console.log('\n✅ All 10 yt-dlp config tests passed successfully!');

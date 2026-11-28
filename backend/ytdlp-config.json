@@ -1,6 +1,5 @@
 {
   "ytdlpBinary": "yt-dlp",
-  "cookiesFile": "yt-dlp-cookies.txt",
   "defaultArgs": [
     "-f",
     "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
@@ -20,12 +19,7 @@
       "patterns": [
         "^[a-zA-Z0-9_-]{11}$"
       ],
-      "args": [
-        "--js-runtimes",
-        "deno",
-        "--cookies",
-        "{cookies_file}"
-      ]
+      "args": []
     },
     {
       "name": "Vimeo",

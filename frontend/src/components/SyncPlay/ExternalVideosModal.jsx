@@ -259,8 +259,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
           maxHeight: '750px',
           display: 'flex',
           flexDirection: 'column',
-          background: '#081126',
-          border: '1px solid #16264c',
+          background: '#141415',
+          border: '1px solid rgba(237, 237, 237, 0.08)',
           borderRadius: '20px',
           boxShadow: 'none',
           overflow: 'hidden',
@@ -271,11 +271,11 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
         <div 
           style={{
             padding: '18px 24px',
-            borderBottom: '1px solid #16264c',
+            borderBottom: '1px solid rgba(237, 237, 237, 0.08)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            background: '#09132a'
+            background: '#19191b'
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
@@ -284,12 +284,12 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                 width: '42px',
                 height: '42px',
                 borderRadius: '12px',
-                background: '#0e1c3c',
-                border: '1px solid #1e3366',
+                background: '#1f1f22',
+                border: '1px solid rgba(237, 237, 237, 0.14)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#60a5fa',
+                color: '#2dd4bf',
                 boxShadow: 'none'
               }}
             >
@@ -300,7 +300,7 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                 Server Folder
               </h3>
               <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: '#94a3b8' }}>
-                Play video files stored in server <code style={{ color: '#93c5fd', background: '#0e1c3c', padding: '2px 6px', borderRadius: '4px' }}>/uploads/external/</code> folder
+                Play video files stored in server <code style={{ color: '#93c5fd', background: '#1f1f22', padding: '2px 6px', borderRadius: '4px' }}>/uploads/external/</code> folder
               </p>
             </div>
           </div>
@@ -309,8 +309,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
             type="button" 
             onClick={onClose} 
             style={{
-              background: '#0b1631',
-              border: '1px solid #16264c',
+              background: '#19191b',
+              border: '1px solid rgba(237, 237, 237, 0.08)',
               color: 'rgba(255, 255, 255, 0.85)',
               width: '34px',
               height: '34px',
@@ -321,8 +321,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
               cursor: 'pointer',
               transition: 'all 0.2s'
             }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = '#11224a'; e.currentTarget.style.borderColor = '#1e3366'; e.currentTarget.style.color = '#fff'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = '#0b1631'; e.currentTarget.style.borderColor = '#16264c'; e.currentTarget.style.color = 'rgba(255, 255, 255, 0.85)'; }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = '#232325'; e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.14)'; e.currentTarget.style.color = '#fff'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = '#19191b'; e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.08)'; e.currentTarget.style.color = 'rgba(255, 255, 255, 0.85)'; }}
           >
             <X size={18} />
           </button>
@@ -332,10 +332,10 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
         <div 
           style={{
             display: 'flex',
-            borderBottom: '1px solid #16264c',
+            borderBottom: '1px solid rgba(237, 237, 237, 0.08)',
             padding: '0 24px',
             gap: '20px',
-            backgroundColor: '#060d1e'
+            backgroundColor: '#0f0f10'
           }}
         >
           <button
@@ -345,8 +345,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
               padding: '14px 4px',
               fontSize: '13px',
               fontWeight: activeTab === 'library' ? '700' : '500',
-              color: activeTab === 'library' ? '#60a5fa' : '#94a3b8',
-              borderBottom: activeTab === 'library' ? '2px solid #2563eb' : '2px solid transparent',
+              color: activeTab === 'library' ? '#2dd4bf' : '#94a3b8',
+              borderBottom: activeTab === 'library' ? '2px solid #0d9488' : '2px solid transparent',
               background: 'none',
               borderLeft: 'none',
               borderRight: 'none',
@@ -370,8 +370,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                 padding: '14px 4px',
                 fontSize: '13px',
                 fontWeight: activeTab === 'upload' ? '700' : '500',
-                color: activeTab === 'upload' ? '#60a5fa' : '#94a3b8',
-                borderBottom: activeTab === 'upload' ? '2px solid #2563eb' : '2px solid transparent',
+                color: activeTab === 'upload' ? '#2dd4bf' : '#94a3b8',
+                borderBottom: activeTab === 'upload' ? '2px solid #0d9488' : '2px solid transparent',
                 background: 'none',
                 borderLeft: 'none',
                 borderRight: 'none',
@@ -404,8 +404,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                     onChange={(e) => setSearchQuery(e.target.value)}
                     style={{
                       width: '100%',
-                      background: '#060d1e',
-                      border: '1px solid #16264c',
+                      background: '#0f0f10',
+                      border: '1px solid rgba(237, 237, 237, 0.08)',
                       borderRadius: '10px',
                       padding: '10px 16px 10px 40px',
                       color: '#fff',
@@ -428,8 +428,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                   type="button"
                   onClick={fetchVideos}
                   style={{
-                    background: '#0b1631',
-                    border: '1px solid #16264c',
+                    background: '#19191b',
+                    border: '1px solid rgba(237, 237, 237, 0.08)',
                     color: '#ffffff',
                     borderRadius: '10px',
                     padding: '10px 16px',
@@ -457,12 +457,12 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
 
               {loading ? (
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '60px 20px', gap: '12px', color: '#94a3b8' }}>
-                  <Loader2 size={36} className="animate-spin" style={{ color: '#3b82f6' }} />
+                  <Loader2 size={36} className="animate-spin" style={{ color: '#14b8a6' }} />
                   <span style={{ fontSize: '13px' }}>Scanning server video folder...</span>
                 </div>
               ) : filteredVideos.length === 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '60px 20px', border: '1px dashed #1e3366', borderRadius: '14px', textAlign: 'center', background: '#060d1e' }}>
-                  <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: '#0e1c3c', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#60a5fa', marginBottom: '14px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '60px 20px', border: '1px dashed rgba(237, 237, 237, 0.14)', borderRadius: '14px', textAlign: 'center', background: '#0f0f10' }}>
+                  <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: '#1f1f22', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#2dd4bf', marginBottom: '14px' }}>
                     <Film size={28} />
                   </div>
                   <h4 style={{ margin: '0 0 6px 0', fontSize: '16px', fontWeight: '600', color: '#fff' }}>No video files found</h4>
@@ -473,9 +473,9 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                     type="button"
                     onClick={() => setActiveTab('upload')}
                     style={{
-                      background: '#2563eb',
+                      background: '#0d9488',
                       color: '#fff',
-                      border: '1px solid #2563eb',
+                      border: '1px solid #0d9488',
                       padding: '10px 18px',
                       borderRadius: '8px',
                       fontSize: '13px',
@@ -499,8 +499,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                       style={{
                         padding: '16px',
                         borderRadius: '14px',
-                        backgroundColor: '#0a152e',
-                        border: '1px solid #16264c',
+                        backgroundColor: '#19191b',
+                        border: '1px solid rgba(237, 237, 237, 0.08)',
                         boxShadow: 'none',
                         display: 'flex',
                         flexDirection: 'column',
@@ -509,16 +509,16 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                         transition: 'all 0.2s'
                       }}
                       onMouseEnter={(e) => {
-                        e.currentTarget.style.borderColor = '#1e3366';
-                        e.currentTarget.style.backgroundColor = '#0e1c3c';
+                        e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.14)';
+                        e.currentTarget.style.backgroundColor = '#1f1f22';
                       }}
                       onMouseLeave={(e) => {
-                        e.currentTarget.style.borderColor = '#16264c';
-                        e.currentTarget.style.backgroundColor = '#0a152e';
+                        e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.08)';
+                        e.currentTarget.style.backgroundColor = '#19191b';
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
-                        <div style={{ padding: '10px', borderRadius: '10px', background: 'rgba(14, 28, 60, 0.85)', border: '1px solid rgba(255, 255, 255, 0.12)', color: '#60a5fa', flexShrink: 0, marginTop: '2px' }}>
+                        <div style={{ padding: '10px', borderRadius: '10px', background: 'rgba(25, 25, 27, 0.85)', border: '1px solid rgba(255, 255, 255, 0.12)', color: '#2dd4bf', flexShrink: 0, marginTop: '2px' }}>
                           <Film size={22} />
                         </div>
                         <div style={{ flex: 1, minWidth: 0 }}>
@@ -529,7 +529,7 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                             {vid.filename}
                           </p>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '6px', fontSize: '11px', color: '#94a3b8' }}>
-                            <User size={12} style={{ color: '#60a5fa' }} />
+                            <User size={12} style={{ color: '#2dd4bf' }} />
                             <span>Uploaded by <strong style={{ color: '#fff' }}>{vid.uploadedByName || 'Server Admin'}</strong></span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
@@ -540,7 +540,7 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                               {vid.formattedSize}
                             </span>
                             {vid.isPrivate && (
-                              <span style={{ padding: '2px 6px', fontSize: '10px', fontWeight: '600', borderRadius: '4px', background: 'rgba(14, 28, 60, 0.85)', color: '#93c5fd', border: '1px solid rgba(255, 255, 255, 0.16)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                              <span style={{ padding: '2px 6px', fontSize: '10px', fontWeight: '600', borderRadius: '4px', background: 'rgba(25, 25, 27, 0.85)', color: '#93c5fd', border: '1px solid rgba(255, 255, 255, 0.16)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                                 <Lock size={10} /> Private
                               </span>
                             )}
@@ -598,9 +598,9 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                         style={{
                           width: '100%',
                           padding: '10px 14px',
-                          background: '#2563eb',
+                          background: '#0d9488',
                           color: '#fff',
-                          border: '1px solid #2563eb',
+                          border: '1px solid #0d9488',
                           borderRadius: '10px',
                           fontSize: '13px',
                           fontWeight: '600',
@@ -612,8 +612,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                           boxShadow: 'none',
                           transition: 'all 0.2s'
                         }}
-                        onMouseEnter={(e) => e.currentTarget.style.background = '#1d4ed8'}
-                        onMouseLeave={(e) => e.currentTarget.style.background = '#2563eb'}
+                        onMouseEnter={(e) => e.currentTarget.style.background = '#0f766e'}
+                        onMouseLeave={(e) => e.currentTarget.style.background = '#0d9488'}
                       >
                         <Play size={14} fill="currentColor" />
                         <span>Play in Sync Play</span>
@@ -629,7 +629,7 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
             <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', padding: '10px 0' }}>
               <div 
                 style={{
-                  border: '2px dashed #1e3366',
+                  border: '2px dashed rgba(237, 237, 237, 0.14)',
                   borderRadius: '16px',
                   padding: '36px 20px',
                   textAlign: 'center',
@@ -637,10 +637,10 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                   flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  backgroundColor: '#060d1e'
+                  backgroundColor: '#0f0f10'
                 }}
               >
-                <div style={{ width: '60px', height: '60px', borderRadius: '50%', background: '#0e1c3c', border: '1px solid #1e3366', color: '#60a5fa', display: 'flex', alignItems: 'center', justifyCenter: 'center', marginBottom: '14px' }}>
+                <div style={{ width: '60px', height: '60px', borderRadius: '50%', background: '#1f1f22', border: '1px solid rgba(237, 237, 237, 0.14)', color: '#2dd4bf', display: 'flex', alignItems: 'center', justifyCenter: 'center', marginBottom: '14px' }}>
                   <Upload size={30} style={{ margin: 'auto' }} />
                 </div>
                 <h4 style={{ margin: '0 0 6px 0', fontSize: '16px', fontWeight: '600', color: '#fff' }}>Select Video File</h4>
@@ -661,8 +661,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                   htmlFor="external-video-file-input"
                   style={{
                     padding: '10px 20px',
-                    background: '#2563eb',
-                    border: '1px solid #2563eb',
+                    background: '#0d9488',
+                    border: '1px solid #0d9488',
                     color: '#fff',
                     borderRadius: '10px',
                     fontSize: '13px',
@@ -680,8 +680,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                 </label>
 
                 {selectedFile && (
-                  <div style={{ marginTop: '20px', padding: '12px 16px', borderRadius: '10px', background: '#0a152e', border: '1px solid #16264c', display: 'flex', alignItems: 'center', gap: '12px', textAlign: 'left', width: '100%', maxWidth: '420px' }}>
-                    <Film size={22} style={{ color: '#60a5fa', flexShrink: 0 }} />
+                  <div style={{ marginTop: '20px', padding: '12px 16px', borderRadius: '10px', background: '#19191b', border: '1px solid rgba(237, 237, 237, 0.08)', display: 'flex', alignItems: 'center', gap: '12px', textAlign: 'left', width: '100%', maxWidth: '420px' }}>
+                    <Film size={22} style={{ color: '#2dd4bf', flexShrink: 0 }} />
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <p style={{ margin: 0, fontSize: '13px', fontWeight: '600', color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{selectedFile.name}</p>
                       <p style={{ margin: '2px 0 0 0', fontSize: '11px', color: '#94a3b8' }}>{formatBytes(selectedFile.size)}</p>
@@ -695,10 +695,10 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                     display: 'flex', 
                     alignItems: 'flex-start', 
                     gap: '12px', 
-                    background: isPrivateUpload ? '#0e1c3c' : '#09132a', 
+                    background: isPrivateUpload ? '#1f1f22' : '#19191b', 
                     padding: '14px 18px', 
                     borderRadius: '12px', 
-                    border: isPrivateUpload ? '1px solid #2563eb' : '1px solid #16264c', 
+                    border: isPrivateUpload ? '1px solid #0d9488' : '1px solid rgba(237, 237, 237, 0.08)', 
                     width: '100%', 
                     maxWidth: '420px', 
                     textAlign: 'left',
@@ -711,11 +711,11 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                     checked={isPrivateUpload}
                     onChange={(e) => setIsPrivateUpload(e.target.checked)}
                     disabled={uploading}
-                    style={{ width: '18px', height: '18px', marginTop: '2px', accentColor: '#2563eb', cursor: 'pointer' }}
+                    style={{ width: '18px', height: '18px', marginTop: '2px', accentColor: '#0d9488', cursor: 'pointer' }}
                   />
                   <label htmlFor="private-video-checkbox" style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '3px', flex: 1 }}>
                     <span style={{ fontSize: '13px', fontWeight: '600', color: isPrivateUpload ? '#93c5fd' : '#fff', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Lock size={14} style={{ color: '#60a5fa' }} /> Private Video (This Chat Only)
+                      <Lock size={14} style={{ color: '#2dd4bf' }} /> Private Video (This Chat Only)
                     </span>
                     <span style={{ fontSize: '11px', color: '#94a3b8', lineHeight: '1.4' }}>
                       If checked, this video will only be visible and playable by members of this chat/group.
@@ -739,10 +739,10 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
               )}
 
               {uploading && (
-                <div style={{ padding: '16px', borderRadius: '12px', background: '#09132a', border: '1px solid #1e3366', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ padding: '16px', borderRadius: '12px', background: '#19191b', border: '1px solid rgba(237, 237, 237, 0.14)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '13px' }}>
                     <span style={{ fontWeight: '600', color: '#fff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Loader2 size={16} className="animate-spin" style={{ color: '#3b82f6' }} />
+                      <Loader2 size={16} className="animate-spin" style={{ color: '#14b8a6' }} />
                       Uploading Video... {uploadProgress}%
                     </span>
                     <span style={{ color: 'rgba(191, 219, 254, 0.7)', fontFamily: 'monospace' }}>
@@ -750,12 +750,12 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                     </span>
                   </div>
 
-                  <div style={{ width: '100%', background: '#050b1a', borderRadius: '100px', height: '10px', overflow: 'hidden' }}>
+                  <div style={{ width: '100%', background: '#0f0f10', borderRadius: '100px', height: '10px', overflow: 'hidden' }}>
                     <div 
                       style={{
                         width: `${uploadProgress}%`,
                         height: '100%',
-                        background: '#2563eb',
+                        background: '#0d9488',
                         borderRadius: '100px',
                         transition: 'width 0.2s'
                       }}
@@ -783,8 +783,8 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                     onClick={() => setActiveTab('library')}
                     style={{
                       padding: '10px 18px',
-                      background: '#0b1631',
-                      border: '1px solid #16264c',
+                      background: '#19191b',
+                      border: '1px solid rgba(237, 237, 237, 0.08)',
                       color: 'rgba(255, 255, 255, 0.85)',
                       borderRadius: '10px',
                       fontSize: '13px',
@@ -800,9 +800,9 @@ export function ExternalVideosModal({ isOpen, onClose, token, onSelectVideo, soc
                     onClick={handleUploadSubmit}
                     style={{
                       padding: '10px 20px',
-                      background: selectedFile ? '#2563eb' : '#0b1631',
+                      background: selectedFile ? '#0d9488' : '#19191b',
                       color: selectedFile ? '#fff' : 'rgba(255, 255, 255, 0.4)',
-                      border: selectedFile ? '1px solid #2563eb' : '1px solid #16264c',
+                      border: selectedFile ? '1px solid #0d9488' : '1px solid rgba(237, 237, 237, 0.08)',
                       borderRadius: '10px',
                       fontSize: '13px',
                       fontWeight: '600',

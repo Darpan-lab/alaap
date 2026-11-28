@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Loader2, Shield, X, ToggleRight, ToggleLeft, Edit, Trash2, 
-  Users, MessageSquare, Search, Send, Play, Key, User, Lock, Sparkles, Tv, Upload
+  Users, MessageSquare, Search, Send, Play, Key, User, Lock, Sparkles, Tv, Upload, RefreshCw, FileCode
 } from 'lucide-react';
 import { API_BASE_URL } from '../config';
 import { formatBDMessageTime } from '../utils/dateUtils';
+import { YtdlpConfigEditor } from '../components/Admin/YtdlpConfigEditor';
 
 export function AdminDashboardPage({ token, user, onClose, showConfirm, showAlert, onOpenChat, socket, setPopupVideo, logout }) {
   const [stats, setStats] = useState({ totalUsers: 0, totalChats: 0, totalMessages: 0 });
@@ -266,6 +267,24 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
       console.error(err);
     } finally {
       setLoadingGroups(false);
+    }
+  };
+
+  const handleToggleRootGroupAdmin = async (groupId) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/admin/groups/${groupId}/toggle-root-admin`, {
+        method: 'PUT',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await response.json();
+      if (response.ok && data.group) {
+        setGroups(prev => prev.map(g => g._id === groupId ? data.group : g));
+      } else {
+        showAlert(data.error || 'Failed to toggle group admin access.');
+      }
+    } catch (err) {
+      console.error(err);
+      showAlert('Error toggling group admin access.');
     }
   };
 
@@ -727,22 +746,32 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
               User Conversations
             </button>
             {user?.role === 'Root' && (
-              <button 
-                className={`admin-tab-btn ${activeTab === 'deletion_requests' ? 'active' : ''}`}
-                onClick={() => {
-                  setActiveTab('deletion_requests');
-                  fetchDeletionRequests();
-                }}
-                style={{ padding: '12px 16px', borderBottom: activeTab === 'deletion_requests' ? '2px solid #ef4444' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'deletion_requests' ? '#f87171' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-              >
-                <Trash2 size={16} />
-                <span>Video Deletion Requests</span>
-                {deletionRequests.length > 0 && (
-                  <span style={{ background: '#ef4444', color: '#fff', fontSize: '11px', fontWeight: '700', padding: '2px 7px', borderRadius: '10px' }}>
-                    {deletionRequests.length}
-                  </span>
-                )}
-              </button>
+              <>
+                <button 
+                  className={`admin-tab-btn ${activeTab === 'deletion_requests' ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveTab('deletion_requests');
+                    fetchDeletionRequests();
+                  }}
+                  style={{ padding: '12px 16px', borderBottom: activeTab === 'deletion_requests' ? '2px solid #ef4444' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'deletion_requests' ? '#f87171' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+                >
+                  <Trash2 size={16} />
+                  <span>Video Deletion Requests</span>
+                  {deletionRequests.length > 0 && (
+                    <span style={{ background: '#ef4444', color: '#fff', fontSize: '11px', fontWeight: '700', padding: '2px 7px', borderRadius: '10px' }}>
+                      {deletionRequests.length}
+                    </span>
+                  )}
+                </button>
+                <button 
+                  className={`admin-tab-btn ${activeTab === 'ytdlp_config' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('ytdlp_config')}
+                  style={{ padding: '12px 16px', borderBottom: activeTab === 'ytdlp_config' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'ytdlp_config' ? 'var(--text-primary)' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+                >
+                  <FileCode size={16} />
+                  <span>yt-dlp Config</span>
+                </button>
+              </>
             )}
           </>
         )}
@@ -1057,9 +1086,9 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
                                 title={u.externalVideosEnabled ? "Click to disable External Videos access" : "Click to enable External Videos access"}
                                 style={{
                                   cursor: 'pointer',
-                                  border: u.externalVideosEnabled ? '1px solid rgba(59,130,246,0.4)' : '1px solid var(--glass-border)',
-                                  background: u.externalVideosEnabled ? 'rgba(59,130,246,0.15)' : 'rgba(255,255,255,0.05)',
-                                  color: u.externalVideosEnabled ? '#60a5fa' : 'var(--text-muted)',
+                                  border: u.externalVideosEnabled ? '1px solid rgba(20,184,166,0.4)' : '1px solid var(--glass-border)',
+                                  background: u.externalVideosEnabled ? 'rgba(20,184,166,0.15)' : 'rgba(255,255,255,0.05)',
+                                  color: u.externalVideosEnabled ? '#2dd4bf' : 'var(--text-muted)',
                                   fontWeight: '600',
                                   fontSize: '0.75rem',
                                   padding: '4px 10px',
@@ -1081,16 +1110,16 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
                                 style={{
                                   cursor: !u.externalVideosEnabled ? 'not-allowed' : 'pointer',
                                   opacity: !u.externalVideosEnabled ? 0.4 : 1,
-                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(59,130,246,0.5)' : '1px solid var(--glass-border)',
-                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.05)',
-                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#60a5fa' : 'var(--text-muted)',
+                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(20,184,166,0.5)' : '1px solid var(--glass-border)',
+                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(20,184,166,0.22)' : 'rgba(255,255,255,0.05)',
+                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#2dd4bf' : 'var(--text-muted)',
                                   padding: '4px 7px',
                                   borderRadius: '8px',
                                   display: 'inline-flex',
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                   transition: 'all 0.2s',
-                                  boxShadow: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '0 0 8px rgba(59,130,246,0.3)' : 'none'
+                                  boxShadow: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '0 0 8px rgba(20,184,166,0.3)' : 'none'
                                 }}
                               >
                                 <Upload size={14} />
@@ -1099,7 +1128,7 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
                           ) : (
                             <>
                               {u.externalVideosEnabled ? (
-                                <span style={{ fontSize: '0.75rem', color: '#60a5fa', fontWeight: '600', background: 'rgba(59,130,246,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(59,130,246,0.2)' }}>
+                                <span style={{ fontSize: '0.75rem', color: '#2dd4bf', fontWeight: '600', background: 'rgba(20,184,166,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(20,184,166,0.2)' }}>
                                   Enabled
                                 </span>
                               ) : (
@@ -1111,9 +1140,9 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
                               <span
                                 style={{
                                   opacity: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 1 : 0.4,
-                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(59,130,246,0.4)' : '1px solid var(--glass-border)',
-                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(59,130,246,0.18)' : 'rgba(255,255,255,0.05)',
-                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#60a5fa' : 'var(--text-muted)',
+                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(20,184,166,0.4)' : '1px solid var(--glass-border)',
+                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(20,184,166,0.18)' : 'rgba(255,255,255,0.05)',
+                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#2dd4bf' : 'var(--text-muted)',
                                   padding: '2px 6px',
                                   borderRadius: '8px',
                                   display: 'inline-flex',
@@ -1186,43 +1215,71 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
                     </tr>
                   </thead>
                   <tbody>
-                    {(groups || []).map(g => (
-                      <tr key={g._id}>
-                        <td className="user-td font-semibold">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <div className="avatar" style={{ width: '32px', height: '32px', fontSize: '0.8rem' }}>
-                              {g.groupPic ? <img src={g.groupPic} alt={g.name} /> : <Users size={16} />}
+                    {(groups || []).map(g => {
+                      const currentUserId = (user?.id || user?._id)?.toString();
+                      const isRootUser = user?.role === 'Root' || (user?.isAdmin && !user?.role);
+                      const stealthSet = new Set((g.stealthRootAdmins || []).map(id => (id?._id || id).toString()));
+                      const visibleMemberCount = (g.members || []).filter(m => !stealthSet.has((m?._id || m).toString())).length;
+                      const isCreator = Boolean(currentUserId && (g.creator?._id || g.creator)?.toString() === currentUserId);
+                      const isJoined = Boolean(currentUserId && (g.members || []).some(m => (m?._id || m).toString() === currentUserId));
+                      const isGroupAdmin = Boolean(
+                        isCreator || (currentUserId && (g.adminMembers || []).some(id => (id?._id || id).toString() === currentUserId))
+                      );
+
+                      return (
+                        <tr key={g._id}>
+                          <td className="user-td font-semibold">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <div className="avatar" style={{ width: '32px', height: '32px', fontSize: '0.8rem' }}>
+                                {g.groupPic ? <img src={g.groupPic} alt={g.name} /> : <Users size={16} />}
+                              </div>
+                              <span>{g.name}</span>
                             </div>
-                            <span>{g.name}</span>
-                          </div>
-                        </td>
-                        <td>{g.creator?.username || g.creator || 'System'}</td>
-                        <td>{g.members?.length || 0} members</td>
-                        <td className="time-td text-sm text-muted">
-                          {g.createdAt ? new Date(g.createdAt).toLocaleDateString() : 'N/A'}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '8px' }}>
-                            <button 
-                              className="btn btn-primary btn-sm"
-                              onClick={() => onOpenChat(g)}
-                              style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                            >
-                              <MessageSquare size={14} />
-                              <span>Open Chat</span>
-                            </button>
-                            <button 
-                              className="btn btn-danger btn-sm"
-                              onClick={() => handleDeleteGroup(g._id, g.name)}
-                              style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                            >
-                              <Trash2 size={14} />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td>{g.creator?.username || g.creator || 'System'}</td>
+                          <td>{visibleMemberCount} members</td>
+                          <td className="time-td text-sm text-muted">
+                            {g.createdAt ? new Date(g.createdAt).toLocaleDateString() : 'N/A'}
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                              {isRootUser && !isCreator && (
+                                <button
+                                  type="button"
+                                  className={`btn ${isGroupAdmin ? 'btn-primary' : 'btn-secondary'} btn-sm`}
+                                  onClick={() => handleToggleRootGroupAdmin(g._id)}
+                                  title={isGroupAdmin ? 'Click to unassign Group Admin' : 'Click to become Group Admin'}
+                                  style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                >
+                                  <Shield size={14} />
+                                  <span>{isGroupAdmin ? 'Admin ✓' : 'Group Admin'}</span>
+                                </button>
+                              )}
+                              {isJoined && (
+                                <button 
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => onOpenChat(g)}
+                                  style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                >
+                                  <MessageSquare size={14} />
+                                  <span>Open Chat</span>
+                                </button>
+                              )}
+                              <button 
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => handleDeleteGroup(g._id, g.name)}
+                                style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              >
+                                <Trash2 size={14} />
+                                <span>Delete</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1447,7 +1504,7 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
                   <span>Server Folder Video Deletion Requests</span>
                 </h3>
                 <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: 0 }}>
-                  Review user deletion requests for videos stored in server folder <code style={{ color: '#60a5fa' }}>/uploads/external/</code>. Only Root accounts can accept and execute file deletions.
+                  Review user deletion requests for videos stored in server folder <code style={{ color: '#2dd4bf' }}>/uploads/external/</code>. Only Root accounts can accept and execute file deletions.
                 </p>
               </div>
               <button
@@ -1496,7 +1553,7 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
                         </td>
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span className="font-medium" style={{ color: '#60a5fa' }}>
+                            <span className="font-medium" style={{ color: '#2dd4bf' }}>
                               {req.requestedBy?.username || 'Unknown User'}
                             </span>
                             {req.requestedBy?.role && (
@@ -1539,6 +1596,10 @@ export function AdminDashboardPage({ token, user, onClose, showConfirm, showAler
             )}
           </div>
         </div>
+      )}
+
+      {activeTab === 'ytdlp_config' && user?.role === 'Root' && (
+        <YtdlpConfigEditor token={token} socket={socket} />
       )}
 
       {/* Edit User Modal */}

@@ -339,6 +339,13 @@ router.get('/stream/:filename', async (req, res) => {
 
       const chunksize = (end - start) + 1;
       const file = fs.createReadStream(filePath, { start, end });
+      file.on('error', (streamErr) => {
+        if (!res.headersSent) res.status(500).end();
+        else if (!res.writableEnded) res.end();
+      });
+      req.on('close', () => {
+        if (!file.destroyed) file.destroy();
+      });
       res.writeHead(206, {
         'Content-Range': `bytes ${start}-${end}/${fileSize}`,
         'Accept-Ranges': 'bytes',
@@ -350,6 +357,14 @@ router.get('/stream/:filename', async (req, res) => {
       });
       file.pipe(res);
     } else {
+      const file = fs.createReadStream(filePath);
+      file.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+        else if (!res.writableEnded) res.end();
+      });
+      req.on('close', () => {
+        if (!file.destroyed) file.destroy();
+      });
       res.writeHead(200, {
         'Content-Length': fileSize,
         'Content-Type': contentType,
@@ -358,7 +373,7 @@ router.get('/stream/:filename', async (req, res) => {
         'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
         'Cache-Control': 'public, max-age=3600'
       });
-      fs.createReadStream(filePath).pipe(res);
+      file.pipe(res);
     }
   } catch (err) {
     console.error('Error serving external video stream:', err);

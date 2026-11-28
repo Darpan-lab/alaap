@@ -294,19 +294,6 @@ export function SyncPlayPanel({
     return () => clearInterval(interval);
   }, [syncPlayActive, isDragging, socket]);
 
-  const handleEndSyncPlayGroup = async () => {
-    if (!activeChat) return;
-    const confirmMessage = activeChat.isGroup 
-      ? 'Are you sure you want to end the group Sync Play session? This stops it for everyone.'
-      : 'Are you sure you want to end the Sync Play session?';
-    if (!await showConfirm(confirmMessage)) return;
-    
-    socket?.emit('sync_play_toggle', {
-      chatId: activeChat._id,
-      active: false
-    });
-  };
-
   const handleChangeVideo = (url) => {
     if (!url) return;
     const videoId = extractYouTubeId(url);
@@ -517,7 +504,20 @@ export function SyncPlayPanel({
       <div 
         className="resize-handle" 
         onMouseDown={onResizeMouseDown}
-      />
+      >
+        <button 
+          type="button"
+          className="sync-play-switch-side-btn desktop-only-btn"
+          title="Switch Layout Side"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSyncPlayLayoutReversed(prev => !prev);
+          }}
+        >
+          <ArrowLeftRight size={14} />
+        </button>
+      </div>
       <div 
         className={`chat-right-side sync-play-panel animate-fade-in ${syncPlayLayoutReversed ? 'border-r' : 'border-l'}`}
         style={{ 
@@ -535,26 +535,10 @@ export function SyncPlayPanel({
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <button 
               type="button"
-              className="icon-btn desktop-only-btn"
-              title="Switch Layout Side"
-              onClick={() => setSyncPlayLayoutReversed(prev => !prev)}
-              style={{ width: '32px', height: '32px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--glass-bg)', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', borderRadius: 'var(--radius-md)', cursor: 'pointer' }}
-            >
-              <ArrowLeftRight size={16} />
-            </button>
-            <button 
-              type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => setSyncPlayActive(false)}
             >
               Hide View
-            </button>
-            <button 
-              type="button"
-              className="btn btn-danger btn-sm"
-              onClick={handleEndSyncPlayGroup}
-            >
-              End Session
             </button>
           </div>
         </div>
@@ -602,7 +586,7 @@ export function SyncPlayPanel({
                     height: '6px',
                     WebkitAppearance: 'none',
                     appearance: 'none',
-                    background: `linear-gradient(to right, var(--primary, #2563eb) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${Math.max(progressPercent, bufferedPercent)}%, rgba(255, 255, 255, 0.2) ${Math.max(progressPercent, bufferedPercent)}%)`,
+                    background: `linear-gradient(to right, var(--primary, #0d9488) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${Math.max(progressPercent, bufferedPercent)}%, rgba(255, 255, 255, 0.2) ${Math.max(progressPercent, bufferedPercent)}%)`,
                     borderRadius: '3px',
                     outline: 'none',
                     cursor: 'pointer'
@@ -691,22 +675,6 @@ export function SyncPlayPanel({
                 <span>{syncPlayIsPlaying ? 'Pause' : 'Play'}</span>
               </button>
               
-              <button 
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleSkipTime(-10)}
-              >
-                -10s
-              </button>
-              
-              <button 
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleSkipTime(10)}
-              >
-                +10s
-              </button>
-
               <button 
                 type="button"
                 className={`btn btn-sm ${syncLagSec > 1.0 ? 'btn-danger animate-pulse' : 'btn-secondary'}`}

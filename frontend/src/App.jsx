@@ -5,16 +5,19 @@ import {
   Settings, Shield, Trash2, Key, FileText, Download, Users, X, 
   Loader2, Upload, UploadCloud, Check, CheckCheck, Lock, ToggleLeft, ToggleRight, Sparkles, ChevronRight, Edit, ArrowLeft, ArrowRight, ArrowLeftRight,
   Smile, Mic, MicOff, Play, Pause, CornerUpLeft, Ban, Unlock, MoreVertical, Tv, Eye, EyeOff, UserMinus, PanelLeftClose, PanelLeftOpen, Info,
-  Volume2, Volume1, VolumeX, Maximize, Minimize, RefreshCw, History, ScreenShare, Bell, BellOff, Phone, Menu, Home, Folder
+  Volume2, Volume1, VolumeX, Maximize, Minimize, RefreshCw, History, ScreenShare, Bell, BellOff, Phone, Menu, Folder, Film, FileCode
 } from 'lucide-react';
 import { API_BASE_URL, SOCKET_URL } from './config';
 import { formatBDMessageTime, formatBDTimeOnly } from './utils/dateUtils';
 import AudioMessagePlayer from './components/Media/AudioMessagePlayer';
-import { JellyfinModal, JellyfinLogo } from './components/SyncPlay/JellyfinModal';
-import { ExternalVideosModal } from './components/SyncPlay/ExternalVideosModal';
+import { JellyfinLogo } from './components/SyncPlay/JellyfinModal';
+import { VideoSourceModal } from './components/SyncPlay/VideoSourceModal';
 import { SyncPlayProgressDashboard } from './components/SyncPlay/SyncPlayProgressDashboard';
 import { VoiceCallRoom } from './components/Call/VoiceCallRoom';
+import { YtdlpConfigEditor } from './components/Admin/YtdlpConfigEditor';
 import './App.css';
+
+const APP_VERSION = '1.1.91';
 
 const EMOJI_CATEGORIES = [
   {
@@ -395,8 +398,8 @@ const VideoPlayerModal = ({ video, onClose }) => {
               top: '50%',
               left: '50%',
               transform: 'translate(-50%, -50%)',
-              background: '#2563eb',
-              border: '1px solid #2563eb',
+              background: '#0d9488',
+              border: '1px solid #0d9488',
               borderRadius: '50%',
               width: '72px',
               height: '72px',
@@ -411,11 +414,11 @@ const VideoPlayerModal = ({ video, onClose }) => {
             }}
             onMouseEnter={(e) => {
               e.currentTarget.style.transform = 'translate(-50%, -50%) scale(1.1)';
-              e.currentTarget.style.background = '#1d4ed8';
+              e.currentTarget.style.background = '#0f766e';
             }}
             onMouseLeave={(e) => {
               e.currentTarget.style.transform = 'translate(-50%, -50%) scale(1)';
-              e.currentTarget.style.background = '#2563eb';
+              e.currentTarget.style.background = '#0d9488';
             }}
           >
             <Play size={36} fill="#fff" style={{ display: 'block', marginLeft: '3px' }} />
@@ -462,7 +465,7 @@ const VideoPlayerModal = ({ video, onClose }) => {
                 height: '4px',
                 WebkitAppearance: 'none',
                 appearance: 'none',
-                background: `linear-gradient(to right, var(--primary, #2563eb) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${Math.max(progressPercent, bufferedPercent)}%, rgba(255, 255, 255, 0.2) ${Math.max(progressPercent, bufferedPercent)}%)`,
+                background: `linear-gradient(to right, var(--primary, #0d9488) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${progressPercent}%, rgba(255, 255, 255, 0.6) ${Math.max(progressPercent, bufferedPercent)}%, rgba(255, 255, 255, 0.2) ${Math.max(progressPercent, bufferedPercent)}%)`,
                 borderRadius: '2px',
                 outline: 'none',
                 cursor: 'pointer',
@@ -661,21 +664,31 @@ function App() {
     const handleMicChange = (e) => {
       const isEnabled = e.detail;
       setCallMicEnabled(isEnabled);
-      // Auto-pause sync play if local mic is unmuted
-      if (isEnabled && syncPlayIsPlayingRef.current) {
+      // Auto-pause sync play if local mic is unmuted while actively watching
+      if (isEnabled && syncPlayActiveRef.current && !showSyncPlayHistoryTabRef.current && syncPlayIsPlayingRef.current) {
          if (videoPlayerRef.current && !videoPlayerRef.current.paused) {
              const currentTime = videoPlayerRef.current.currentTime;
-             socketRef.current?.emit('sync_play_update', {
-               chatId: activeChatRef.current?._id,
-               videoId: syncPlayVideoIdRef.current,
-               action: 'pause',
-               currentTime,
-               isPlaying: false
-             });
-             ignorePlayerStateChangeRef.current = true;
-             videoPlayerRef.current.pause();
-             setSyncPlayIsPlaying(false);
-             setTimeout(() => { ignorePlayerStateChangeRef.current = false; }, 800);
+             const chatId = activeChatRef.current?._id;
+             if (chatId) {
+               suppressLocalSync(700);
+               videoPlayerRef.current.pause();
+               setSyncPlayIsPlaying(false);
+               if (authoritativeSyncRef.current && authoritativeSyncRef.current.chatId === chatId) {
+                 authoritativeSyncRef.current = {
+                   ...authoritativeSyncRef.current,
+                   anchorTime: currentTime,
+                   anchorLocalMs: Date.now(),
+                   isPlaying: false
+                 };
+               }
+               socketRef.current?.emit('sync_play_update', {
+                 chatId,
+                 videoId: syncPlayVideoIdRef.current,
+                 action: 'pause',
+                 currentTime,
+                 isPlaying: false
+               });
+             }
          }
       }
     };
@@ -686,10 +699,224 @@ function App() {
   const activeCallRef = useRef(activeCall);
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
 
-  // Width Resizing States
+  // Width Resizing & Responsive Viewport States
   const sidebarWidth = 320; // Fixed sidebar width
   const [syncPlayWidth, setSyncPlayWidth] = useState(600); // Default sync play width
   const [infoPanelWidth, setInfoPanelWidth] = useState(320); // Default info panel width
+  const [infoPanelClosing, setInfoPanelClosing] = useState(false);
+  const infoPanelCloseTimerRef = useRef(null);
+  const [mobileChatClosing, setMobileChatClosing] = useState(false);
+  const mobileChatCloseTimerRef = useRef(null);
+  const chatPaneRef = useRef(null);
+  const messagesFeedRef = useRef(null);
+  const messageCursorRef = useRef({ start: null, end: null });
+  const chatSwipeRef = useRef({
+    active: false,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    startTime: 0,
+    lockedAxis: null,
+    targetMode: 'chat'
+  });
+  const [desktopCallSlot, setDesktopCallSlot] = useState(null);
+  const [mobileCallSlot, setMobileCallSlot] = useState(null);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  );
+
+  // Globally tell mobile/desktop browsers that text boxes in Alaap are plain app inputs (never password manager, address/location, or payment autofill fields)
+  useEffect(() => {
+    const applyPlainTextSemantics = (el) => {
+      if (!el || !el.tagName) return;
+      if (el.tagName === 'FORM') {
+        el.setAttribute('autocomplete', 'off');
+        return;
+      }
+      if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return;
+      const type = (el.getAttribute('type') || 'text').toLowerCase();
+      if (['file', 'checkbox', 'radio', 'range', 'hidden', 'button', 'submit'].includes(type)) return;
+
+      el.setAttribute('data-form-type', 'other');
+      el.setAttribute('data-lpignore', 'true');
+      el.setAttribute('data-1p-ignore', 'true');
+
+      if (type === 'password') {
+        el.setAttribute('autocomplete', 'new-password');
+        return;
+      }
+
+      el.setAttribute('autocomplete', 'off');
+      if (el.tagName === 'INPUT' && type === 'text') {
+        // Switching generic type="text" to type="search" + inputMode="text" disables Android/iOS Password, Location & Payment autofill bars while preserving normal text keyboard & selection APIs
+        el.setAttribute('type', 'search');
+        if (!el.getAttribute('inputmode')) {
+          el.setAttribute('inputmode', 'text');
+        }
+      }
+    };
+
+    const scanAll = (root = document) => {
+      root.querySelectorAll?.('form, input, textarea').forEach(applyPlainTextSemantics);
+    };
+
+    const handleFocusIn = (e) => {
+      if (e.target) {
+        applyPlainTextSemantics(e.target);
+        if (e.target.form) applyPlainTextSemantics(e.target.form);
+      }
+    };
+
+    scanAll();
+    document.addEventListener('focusin', handleFocusIn, true);
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        m.addedNodes.forEach((node) => {
+          if (node.nodeType === 1) {
+            applyPlainTextSemantics(node);
+            scanAll(node);
+          }
+        });
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    return () => {
+      document.removeEventListener('focusin', handleFocusIn, true);
+      observer.disconnect();
+    };
+  }, []);
+
+  const handleChatPaneTouchStart = (e) => {
+    if (!isMobileViewport || !activeChat || mobileChatClosing) return;
+    if (e.touches.length !== 1) return;
+    const target = e.target;
+    if (
+      target.closest(
+        'input[type="range"], .custom-timeline-container, .sync-play-toolbar, .emoji-picker-popover, .emoji-categories-nav, .table-wrapper, .voice-record-bar'
+      )
+    ) {
+      return;
+    }
+    const inInfoPanel = Boolean(isInfoPanelOpen && !infoPanelClosing && target.closest('.info-panel'));
+    const touch = e.touches[0];
+    chatSwipeRef.current = {
+      active: true,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      lastX: touch.clientX,
+      startTime: Date.now(),
+      lockedAxis: null,
+      targetMode: inInfoPanel ? 'info' : 'chat'
+    };
+  };
+
+  const handleChatPaneTouchMove = (e) => {
+    const state = chatSwipeRef.current;
+    if (!state.active || !isMobileViewport || e.touches.length !== 1) return;
+    if (state.targetMode === 'chat' && isInfoPanelOpen && !infoPanelClosing) {
+      state.active = false;
+      return;
+    }
+
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+
+    if (!state.lockedAxis) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (dx > 10 && dx > Math.abs(dy) * 1.25) {
+        state.lockedAxis = 'x';
+        const el = state.targetMode === 'info'
+          ? chatPaneRef.current?.querySelector('.info-panel')
+          : chatPaneRef.current;
+        if (el) {
+          el.style.animation = 'none';
+          el.style.transition = 'none';
+        }
+      } else {
+        state.lockedAxis = 'y';
+        state.active = false;
+        return;
+      }
+    }
+
+    if (state.lockedAxis === 'x') {
+      const clampedX = Math.max(0, dx);
+      state.lastX = touch.clientX;
+      const el = state.targetMode === 'info'
+        ? chatPaneRef.current?.querySelector('.info-panel')
+        : chatPaneRef.current;
+      if (el) {
+        el.style.transform = `translate3d(${clampedX}px, 0, 0)`;
+      }
+    }
+  };
+
+  const handleChatPaneTouchEnd = () => {
+    const state = chatSwipeRef.current;
+    if (!state.active) return;
+    state.active = false;
+    if (state.lockedAxis !== 'x') return;
+
+    const dx = Math.max(0, state.lastX - state.startX);
+    const elapsed = Math.max(1, Date.now() - state.startTime);
+    const velocity = dx / elapsed;
+    const threshold = Math.min(95, window.innerWidth * 0.26);
+    const shouldClose = dx > threshold || (dx > 36 && velocity > 0.45);
+
+    const el = state.targetMode === 'info'
+      ? chatPaneRef.current?.querySelector('.info-panel')
+      : chatPaneRef.current;
+
+    if (!el) return;
+
+    if (shouldClose) {
+      el.style.transition = 'transform 0.2s cubic-bezier(0.4, 0, 0.2, 1)';
+      el.style.transform = 'translate3d(100%, 0, 0)';
+      setTimeout(() => {
+        if (state.targetMode === 'info') {
+          closeInfoPanel({ immediate: true });
+        } else {
+          setMobileChatClosing(false);
+          setActiveChat(null);
+        }
+      }, 200);
+    } else {
+      el.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = 'translate3d(0, 0, 0)';
+      setTimeout(() => {
+        if (el) {
+          el.style.transition = '';
+          el.style.transform = '';
+        }
+      }, 220);
+    }
+  };
+
+  const handleMobileBackToChats = () => {
+    if (!isMobileViewport) {
+      setActiveChat(null);
+      return;
+    }
+    if (mobileChatCloseTimerRef.current) {
+      clearTimeout(mobileChatCloseTimerRef.current);
+    }
+    setMobileChatClosing(true);
+    mobileChatCloseTimerRef.current = setTimeout(() => {
+      mobileChatCloseTimerRef.current = null;
+      setMobileChatClosing(false);
+      setActiveChat(null);
+    }, 240);
+  };
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 768px)');
+    const handleViewportChange = (e) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', handleViewportChange);
+    return () => mq.removeEventListener('change', handleViewportChange);
+  }, []);
 
   const handleSyncPlayResizeMouseDown = (e) => {
     e.preventDefault();
@@ -787,6 +1014,60 @@ function App() {
   // Reaction & Reply States
   const [replyingToMessage, setReplyingToMessage] = useState(null);
   const [activeReactionMessageId, setActiveReactionMessageId] = useState(null);
+  const [messageContextMenu, setMessageContextMenu] = useState(null); // { msg, isOwn, x, y, origin }
+  const [chatCardContextMenu, setChatCardContextMenu] = useState(null); // { chat, x, y, origin }
+
+  useEffect(() => {
+    if (!messageContextMenu && !chatCardContextMenu) return;
+    const closeMenu = () => {
+      setMessageContextMenu(null);
+      setChatCardContextMenu(null);
+    };
+    const handleKey = (e) => {
+      if (e.key === 'Escape') closeMenu();
+    };
+    window.addEventListener('click', closeMenu);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('scroll', closeMenu, true);
+    return () => {
+      window.removeEventListener('click', closeMenu);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('scroll', closeMenu, true);
+    };
+  }, [messageContextMenu, chatCardContextMenu]);
+
+  const handleChatCardContextMenu = (e, chat) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 180;
+    const menuHeight = 56;
+    const flipX = e.clientX + menuWidth + 12 > window.innerWidth;
+    const flipY = e.clientY + menuHeight + 12 > window.innerHeight;
+    const x = Math.max(12, flipX ? e.clientX - menuWidth : e.clientX);
+    const y = Math.max(12, flipY ? e.clientY - menuHeight : e.clientY);
+    const origin = `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`;
+    setCardMenuOpenId(null);
+    setMessageContextMenu(null);
+    setChatCardContextMenu({ chat, x, y, origin });
+  };
+
+  const handleMessageContextMenu = (e, msg, isOwn) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 236;
+    const menuHeight = 200;
+    const flipX = e.clientX + menuWidth + 12 > window.innerWidth;
+    const flipY = e.clientY + menuHeight + 12 > window.innerHeight;
+    const x = Math.max(12, flipX ? e.clientX - menuWidth : e.clientX);
+    const y = Math.max(12, flipY ? e.clientY - menuHeight : e.clientY);
+    const origin = `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`;
+    setActiveReactionMessageId(null);
+    setActiveDropdownMessageId(null);
+    setChatCardContextMenu(null);
+    setMessageContextMenu({ msg, isOwn, x, y, origin });
+  };
   const audioChunksRef = useRef([]);
   const recordingTimerRef = useRef(null);
   const isRecordingCancelledRef = useRef(false);
@@ -807,6 +1088,34 @@ function App() {
 
   // Settings Pane State
   const [isSettingsOpen, setIsSettingsOpen] = useState(() => localStorage.getItem('alaap_isSettingsOpen') === 'true');
+
+  // Theme Color Palette State
+  const [themePalette, setThemePalette] = useState(() => {
+    try {
+      const saved = localStorage.getItem('alaap_theme_palette');
+      return saved && saved !== 'paper-light' ? saved : 'graphite-teal';
+    } catch {
+      return 'graphite-teal';
+    }
+  });
+
+  useEffect(() => {
+    const themeBgMap = {
+      'graphite-teal': '#0f0f10',
+      'warm-amber': '#12110f',
+      'midnight-ink': '#07080d',
+      'forest-moss': '#0e100f',
+      'studio-terracotta': '#13100f'
+    };
+    document.documentElement.setAttribute('data-theme', themePalette);
+    try {
+      localStorage.setItem('alaap_theme_palette', themePalette);
+    } catch {}
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', themeBgMap[themePalette] || '#0f0f10');
+    }
+  }, [themePalette]);
 
   // Notification system states
   const [notificationSettings, setNotificationSettings] = useState(() => {
@@ -962,7 +1271,7 @@ function App() {
 
   const handleToggleMuteChat = async (chatId) => {
     if (!token) return;
-    const chat = chats.find(c => c._id === chatId);
+    const chat = (chatsRef.current || chats).find(c => c._id === chatId) || (activeChat?._id === chatId ? activeChat : null);
     if (!chat) return;
 
     const isMuted = isChatMuted(chat);
@@ -979,18 +1288,15 @@ function App() {
         const data = await response.json();
         if (data.chat) {
           setChats(prev => prev.map(c => c._id === chatId ? data.chat : c));
-          if (activeChat && activeChat._id === chatId) {
-            setActiveChat(data.chat);
-          }
+          setActiveChat(prev => (prev && prev._id === chatId ? data.chat : prev));
         }
-        showAlert(`Notifications ${isMuted ? 'unmuted' : 'muted'} for this chat.`, 'Notification Settings');
       } else {
         const errorData = await response.json();
-        showAlert(errorData.error || `Failed to modify notification settings.`, 'Error');
+        showAlert(errorData.error || `Failed to modify mute settings.`, 'Error');
       }
     } catch (err) {
       console.error(`Error toggling mute status:`, err);
-      showAlert(`Network error while modifying notification settings.`, 'Error');
+      showAlert(`Network error while modifying mute settings.`, 'Error');
     }
   };
 
@@ -1089,12 +1395,17 @@ function App() {
     }
   }, []);
 
-  // Track if fullscreen mode is active
+  // Track if SyncPlay video canvas fullscreen mode is active
   const [isFullscreenActive, setIsFullscreenActive] = useState(false);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setIsFullscreenActive(!!document.fullscreenElement);
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      const isSyncPlayFs = Boolean(fsEl && videoPlayerRef.current && fsEl.contains(videoPlayerRef.current));
+      setIsFullscreenActive(isSyncPlayFs);
+      if (!isSyncPlayFs) {
+        setShowFloatingChat(false);
+      }
     };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
@@ -1556,6 +1867,14 @@ function App() {
     y: 0
   });
   const [syncPlayActive, setSyncPlayActive] = useState(false);
+  const [syncPlayClosing, setSyncPlayClosing] = useState(false);
+  const syncPlayCloseTimerRef = useRef(null);
+  const syncPlayActiveRef = useRef(syncPlayActive);
+  useEffect(() => { syncPlayActiveRef.current = syncPlayActive; }, [syncPlayActive]);
+
+  const userRef = useRef(user);
+  useEffect(() => { userRef.current = user; }, [user]);
+
   const [syncPlayLayoutReversed, setSyncPlayLayoutReversed] = useState(() => {
     try {
       return localStorage.getItem('alaap_sync_play_layout_reversed') === 'true';
@@ -1572,7 +1891,13 @@ function App() {
   useEffect(() => { syncPlayVideoIdRef.current = syncPlayVideoId; }, [syncPlayVideoId]);
   
   const [syncPlayVideoUrl, setSyncPlayVideoUrl] = useState('');
+  const syncPlayVideoUrlRef = useRef(syncPlayVideoUrl);
+  useEffect(() => { syncPlayVideoUrlRef.current = syncPlayVideoUrl; }, [syncPlayVideoUrl]);
+
   const [syncPlayDownloadStatus, setSyncPlayDownloadStatus] = useState('idle');
+  const syncPlayDownloadStatusRef = useRef(syncPlayDownloadStatus);
+  useEffect(() => { syncPlayDownloadStatusRef.current = syncPlayDownloadStatus; }, [syncPlayDownloadStatus]);
+
   const [syncPlayDownloadProgress, setSyncPlayDownloadProgress] = useState(0);
   const [syncPlayDownloadError, setSyncPlayDownloadError] = useState('');
   const [syncPlayDownloadDetails, setSyncPlayDownloadDetails] = useState({
@@ -1584,12 +1909,29 @@ function App() {
     totalSize: ''
   });
   const videoPlayerRef = useRef(null);
+  const ytPlayerRef = useRef(null);
+  const ytPlayerReadyRef = useRef(false);
+  const suppressLocalSyncUntilRef = useRef(0);
+  const suppressLocalSync = (durationMs = 600) => {
+    const until = Date.now() + durationMs;
+    if (until > suppressLocalSyncUntilRef.current) {
+      suppressLocalSyncUntilRef.current = until;
+    }
+  };
+  const isLocalSyncSuppressed = () => Date.now() < suppressLocalSyncUntilRef.current;
+
+  const serverClockOffsetRef = useRef(null); // serverTime - clientDateNow (ms)
+  const authoritativeSyncRef = useRef(null); // { chatId, videoId, anchorTime, anchorLocalMs, isPlaying, durationSec, version, activeViewerCount }
+  const pendingSyncApplyRef = useRef(null); // { chatId, videoId, anchorTime, anchorLocalMs, isPlaying, durationSec }
+  const lastAppliedVersionRef = useRef({});
+  const lastAutoSeekMsRef = useRef(0);
+  const [syncPlayAutoplayBlocked, setSyncPlayAutoplayBlocked] = useState(false);
+
   const [syncPlayIsPlaying, setSyncPlayIsPlaying] = useState(false);
   const syncPlayIsPlayingRef = useRef(syncPlayIsPlaying);
   useEffect(() => { syncPlayIsPlayingRef.current = syncPlayIsPlaying; }, [syncPlayIsPlaying]);
   const [syncPlayInputUrl, setSyncPlayInputUrl] = useState('');
-  const [isSyncPlayHeaderHidden, setIsSyncPlayHeaderHidden] = useState(false);
-  const [isJellyfinModalOpen, setIsJellyfinModalOpen] = useState(false);
+  const [isVideoSourceModalOpen, setIsVideoSourceModalOpen] = useState(false);
 
   const [cardMenuOpenId, setCardMenuOpenId] = useState(null);
 
@@ -1618,6 +1960,8 @@ function App() {
   const [isDraggingTimeline, setIsDraggingTimeline] = useState(false);
   const [isHoveringTimeline, setIsHoveringTimeline] = useState(false);
   const [videoPlaybackRate, setVideoPlaybackRate] = useState(1);
+  const videoPlaybackRateRef = useRef(videoPlaybackRate);
+  useEffect(() => { videoPlaybackRateRef.current = videoPlaybackRate; }, [videoPlaybackRate]);
   const [isHoveringCustomVolume, setIsHoveringCustomVolume] = useState(false);
   const clickTimeoutRef = useRef(null);
   const jellyfinDurationRef = useRef(null);
@@ -1627,7 +1971,6 @@ function App() {
   const lastSeekTimeRef = useRef(0);
 
   const [jellyfinStatus, setJellyfinStatus] = useState({ configured: false, globalEnabled: false, userEnabled: false, canUseJellyfin: false });
-  const [isExternalVideosModalOpen, setIsExternalVideosModalOpen] = useState(false);
   const [externalVideosStatus, setExternalVideosStatus] = useState({ configured: true, globalEnabled: true, canUseExternalVideos: false });
 
   const fetchJellyfinStatus = async () => {
@@ -1705,15 +2048,16 @@ function App() {
 
   const handleFloatingEmojiClick = (emoji, e) => {
     e?.preventDefault();
-    if (e?.currentTarget) {
-      e.currentTarget.blur();
-    }
+    const input = floatingChatInputRef.current;
+    const wasFocused = Boolean(input && document.activeElement === input);
     setFloatingChatInput(prev => prev + emoji);
-    setTimeout(() => {
-      if (floatingChatInputRef.current) {
-        floatingChatInputRef.current.focus();
-      }
-    }, 0);
+    if (!isMobileViewport || wasFocused) {
+      setTimeout(() => {
+        if (floatingChatInputRef.current) {
+          floatingChatInputRef.current.focus();
+        }
+      }, 0);
+    }
   };
 
   const getFloatingFilteredEmojis = () => {
@@ -1739,10 +2083,12 @@ function App() {
   // SyncPlay History States
   const [syncPlayHistory, setSyncPlayHistory] = useState([]);
   const [showSyncPlayHistoryTab, setShowSyncPlayHistoryTab] = useState(false);
+  const showSyncPlayHistoryTabRef = useRef(showSyncPlayHistoryTab);
+  useEffect(() => { showSyncPlayHistoryTabRef.current = showSyncPlayHistoryTab; }, [showSyncPlayHistoryTab]);
 
   useEffect(() => {
     if (!syncPlayActive) {
-      setIsSyncPlayHeaderHidden(false);
+      setIsVideoSourceModalOpen(false);
       setShowFloatingChat(false);
       setIsHoveringFloatingChat(false);
       setFloatingChatPos({ left: null, top: null });
@@ -1869,18 +2215,33 @@ function App() {
   const handleAddMemberSearch = async (e) => {
     const val = e.target.value;
     setAddMemberSearchQuery(val);
-    if (val.trim().length < 2) {
+    const targetChat = activeChatRef.current || activeChat;
+    const targetChatId = targetChat?._id;
+    const currentUserId = (user?.id || user?._id)?.toString();
+    const isGroupAdmin = Boolean(
+      targetChat?.isGroup &&
+      currentUserId &&
+      (
+        (targetChat.creator?._id || targetChat.creator)?.toString() === currentUserId ||
+        (targetChat.adminMembers || []).some(id => (id?._id || id)?.toString() === currentUserId)
+      )
+    );
+
+    if (!isGroupAdmin || val.trim().length < 2) {
       setAddMemberSearchResults([]);
       return;
     }
     try {
-      const response = await fetch(`${API_BASE_URL}/users/search?username=${val}`, {
+      const response = await fetch(`${API_BASE_URL}/users/search?username=${encodeURIComponent(val.trim())}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (response.ok) {
         const data = await response.json();
-        // Exclude users who are already members
-        const filtered = data.filter(u => !activeChat.members.some(m => m._id === u._id));
+        if (activeChatRef.current?._id !== targetChatId) return;
+        const latestMembers = activeChatRef.current?.members || targetChat.members || [];
+        const filtered = data.filter(
+          u => !latestMembers.some(m => (m?._id || m)?.toString() === u._id?.toString())
+        );
         setAddMemberSearchResults(filtered);
       }
     } catch (err) {
@@ -1905,7 +2266,6 @@ function App() {
         setActiveChat(updatedChat);
         setChats(prev => prev.map(c => c._id === updatedChat._id ? updatedChat : c));
         setAddMemberSearchResults(prev => prev.filter(u => u._id !== targetUserId));
-        alert('User added to group successfully!');
       } else {
         alert(updatedChat.error || 'Failed to add user.');
       }
@@ -1947,10 +2307,23 @@ function App() {
     if (activeChat) {
       setGroupSettingsName(activeChat.name || '');
       setGroupSettingsPicUrl(activeChat.groupPic || '');
-      setGroupSettingsError('');
-      setGroupSettingsSuccess('');
     }
   }, [activeChat]);
+
+  useEffect(() => {
+    setGroupSettingsError('');
+    setGroupSettingsSuccess('');
+    setUploadingGroupPic(false);
+    setAddMemberSearchQuery('');
+    setAddMemberSearchResults([]);
+    setSyncPlayInputUrl('');
+    setIsVideoSourceModalOpen(false);
+    setShowFloatingChat(false);
+    setFloatingChatInput('');
+    setFloatingEmojiPickerOpen(false);
+    setFloatingEmojiSearch('');
+    setSkipIndicator(null);
+  }, [activeChat?._id]);
 
   const handleUpdateGroupSettings = async (e) => {
     if (e) e.preventDefault();
@@ -2184,31 +2557,40 @@ function App() {
 
 
 
-  // Emoji helper functions
+  // Emoji helper functions (avoids mobile virtual keyboard on/off flicker when tapping emojis)
   const handleEmojiClick = (emoji, e) => {
     e?.preventDefault();
-    if (e?.currentTarget) {
-      e.currentTarget.blur();
-    }
-    const input = document.querySelector('.chat-text-input-inside, .chat-text-input');
-    if (!input) {
-      setMessageInput(prev => prev + emoji);
-      return;
-    }
+    const input = messageInputRef.current || document.querySelector('.chat-text-input-inside, .chat-text-input');
+    const wasFocused = Boolean(input && document.activeElement === input);
 
-    const start = input.selectionStart ?? messageInput.length;
-    const end = input.selectionEnd ?? messageInput.length;
     const text = messageInput;
-    const before = text.substring(0, start);
-    const after = text.substring(end, text.length);
+    const rawStart = wasFocused
+      ? (input.selectionStart ?? text.length)
+      : (messageCursorRef.current.start ?? text.length);
+    const rawEnd = wasFocused
+      ? (input.selectionEnd ?? rawStart)
+      : (messageCursorRef.current.end ?? rawStart);
+    const start = Math.max(0, Math.min(text.length, rawStart));
+    const end = Math.max(start, Math.min(text.length, rawEnd));
 
+    const before = text.substring(0, start);
+    const after = text.substring(end);
+    const nextPos = start + emoji.length;
+
+    messageCursorRef.current = { start: nextPos, end: nextPos };
     setMessageInput(before + emoji + after);
-    
-    // Reset focus and cursor position after the state update
-    setTimeout(() => {
-      input.focus();
-      input.setSelectionRange(start + emoji.length, start + emoji.length);
-    }, 0);
+
+    // Only keep/restore focus on desktop OR if the input was already actively focused
+    if (input && (!isMobileViewport || wasFocused)) {
+      requestAnimationFrame(() => {
+        if (document.activeElement !== input) {
+          input.focus({ preventScroll: true });
+        }
+        try {
+          input.setSelectionRange(nextPos, nextPos);
+        } catch {}
+      });
+    }
   };
 
   const getFilteredEmojis = () => {
@@ -2371,7 +2753,11 @@ function App() {
           replyTo: replyingToMessage ? replyingToMessage._id : null
         };
         
-        socketRef.current.emit('send_message', messageData);
+        socketRef.current.emit('send_message', messageData, (ack) => {
+          if (ack?.ok && ack.message) {
+            applyConfirmedMessage(ack.message);
+          }
+        });
         setReplyingToMessage(null);
         setUploadProgress(100);
       } else {
@@ -2475,9 +2861,11 @@ function App() {
 
   // Removed useEffect that closed admin/settings on activeChat change to fix reload bug
 
-  // Track activeChat in a Ref to avoid stale closures in socket event listeners
+  // Track activeChat and chats synchronously in Refs so socket/async callbacks never read stale values
   const activeChatRef = useRef(activeChat);
+  activeChatRef.current = activeChat;
   const chatsRef = useRef(chats);
+  chatsRef.current = chats;
   const prevActiveChatIdRef = useRef(null);
   const joinedChatIdRef = useRef(null);
   useEffect(() => {
@@ -2488,19 +2876,412 @@ function App() {
     chatsRef.current = chats;
   }, [chats]);
 
-  const syncPlayVisibilityRef = useRef({});
+  const getLiveAuthoritativeTime = (auth = authoritativeSyncRef.current) => {
+    if (!auth) return 0;
+    let t = Number(auth.anchorTime) || 0;
+    if (auth.isPlaying && auth.anchorLocalMs) {
+      t += Math.max(0, (Date.now() - auth.anchorLocalMs) / 1000);
+    }
+    if (auth.durationSec > 0 && t > auth.durationSec) {
+      t = auth.durationSec;
+    }
+    return Math.max(0, t);
+  };
 
-  const changeSyncPlayActive = (active, targetChatId = null) => {
-    const chatId = targetChatId || activeChatRef.current?._id;
-    setSyncPlayActive(active);
-    if (chatId) {
-      syncPlayVisibilityRef.current[chatId] = active;
+  const applySyncToActivePlayer = (targetTime, isPlaying, { forceSeek = false, action = 'sync', videoId = null } = {}) => {
+    const safeTarget = isFinite(targetTime) && !isNaN(targetTime) ? Math.max(0, targetTime) : 0;
+
+    if (videoPlayerRef.current && syncPlayDownloadStatusRef.current === 'completed') {
+      const video = videoPlayerRef.current;
+      // If media metadata is not ready yet, pendingSyncApplyRef will apply it immediately on loadedmetadata
+      if (video.readyState < 1) {
+        return false;
+      }
+
+      suppressLocalSync(650);
+      video.playbackRate = videoPlaybackRateRef.current || 1;
+
+      const dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const clampedTarget = dur > 0 ? Math.min(safeTarget, Math.max(0, dur - 0.05)) : safeTarget;
+      const drift = Math.abs((video.currentTime || 0) - clampedTarget);
+
+      if (
+        forceSeek ||
+        action === 'seek' ||
+        action === 'change_video' ||
+        (isPlaying && drift > 0.35) ||
+        (!isPlaying && drift > 0.25)
+      ) {
+        lastSeekTimeRef.current = Date.now();
+        video.currentTime = clampedTarget;
+        setVideoCurrentTime(clampedTarget);
+      }
+
+      if (isPlaying) {
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              setSyncPlayAutoplayBlocked(false);
+            })
+            .catch((err) => {
+              if (err && err.name === 'NotAllowedError') {
+                setSyncPlayAutoplayBlocked(true);
+              } else {
+                console.warn('[SyncPlay] Video play error:', err);
+              }
+            });
+        }
+      } else {
+        if (!video.paused) {
+          video.pause();
+        }
+        setSyncPlayAutoplayBlocked(false);
+      }
+
+      setSyncPlayIsPlaying(Boolean(isPlaying));
+      setSyncLagSec(0);
+      pendingSyncApplyRef.current = null;
+      return true;
+    }
+
+    if (ytPlayerRef.current && ytPlayerReadyRef.current) {
+      suppressLocalSync(650);
+      let currentLoadedId = '';
+      try {
+        if (ytPlayerRef.current.getVideoData) {
+          currentLoadedId = ytPlayerRef.current.getVideoData().video_id || '';
+        }
+      } catch (e) {}
+
+      const playerTime = typeof ytPlayerRef.current.getCurrentTime === 'function' ? ytPlayerRef.current.getCurrentTime() : 0;
+      const drift = Math.abs(playerTime - safeTarget);
+
+      if (videoId && currentLoadedId !== videoId) {
+        ytPlayerRef.current.loadVideoById(videoId, safeTarget);
+        if (!isPlaying) {
+          ytPlayerRef.current.pauseVideo();
+        }
+      } else {
+        if (forceSeek || action === 'seek' || (isPlaying && drift > 0.4) || (!isPlaying && drift > 0.3)) {
+          lastSeekTimeRef.current = Date.now();
+          ytPlayerRef.current.seekTo(safeTarget, true);
+        }
+        if (isPlaying) {
+          ytPlayerRef.current.playVideo();
+        } else {
+          ytPlayerRef.current.pauseVideo();
+        }
+      }
+
+      setSyncPlayIsPlaying(Boolean(isPlaying));
+      setSyncLagSec(0);
+      pendingSyncApplyRef.current = null;
+      return true;
+    }
+
+    return false;
+  };
+
+  const resetLocalSyncPlayVideoState = ({ preserveHistory = true } = {}) => {
+    suppressLocalSync(800);
+    if (videoPlayerRef.current && !videoPlayerRef.current.paused) {
+      videoPlayerRef.current.pause();
+    }
+    setSyncPlayVideoId('');
+    setSyncPlayVideoUrl('');
+    setSyncPlayDownloadStatus('idle');
+    setSyncPlayDownloadProgress(0);
+    setSyncPlayDownloadError('');
+    setSyncPlayIsPlaying(false);
+    setVideoCurrentTime(0);
+    setVideoDuration(0);
+    setVideoBufferedRanges([]);
+    setSyncLagSec(0);
+    setSyncPlayAutoplayBlocked(false);
+    jellyfinDurationRef.current = null;
+    peerProgressMapRef.current = {};
+    authoritativeSyncRef.current = null;
+    pendingSyncApplyRef.current = null;
+    if (!preserveHistory) {
+      setSyncPlayHistory([]);
     }
   };
 
+  const requestAndApplySyncState = (targetChatId = null, { join = false, forceSeek = true } = {}) => {
+    const chatId = targetChatId || activeChatRef.current?._id;
+    const sock = socketRef.current;
+    if (!chatId || !sock || !sock.connected) return;
+
+    const reqStartMs = Date.now();
+    const eventName = join ? 'sync_play_join' : 'sync_play_request_state';
+
+    sock.emit(eventName, { chatId }, (state) => {
+      if (!state || !state.success) return;
+      if (activeChatRef.current?._id !== chatId) return;
+
+      const nowMs = Date.now();
+      const rttMs = Math.max(0, nowMs - reqStartMs);
+      if (state.serverTime) {
+        serverClockOffsetRef.current = state.serverTime + (rttMs / 2) - nowMs;
+      }
+
+      if (Array.isArray(state.history)) {
+        setSyncPlayHistory(state.history);
+      }
+
+      const syncSnapshot = {
+        active: Boolean(state.active),
+        videoId: state.videoId || '',
+        videoTitle: state.videoTitle || '',
+        videoUrl: state.videoUrl || '',
+        downloadStatus: state.downloadStatus || 'idle',
+        downloadProgress: state.downloadProgress || 0,
+        downloadError: state.downloadError || '',
+        currentTime: state.currentTime || 0,
+        durationSec: state.durationSec || 0,
+        isPlaying: Boolean(state.isPlaying),
+        lastUpdatedBy: state.lastUpdatedBy || null,
+        lastUpdatedAt: state.lastUpdatedAt,
+        history: state.history
+      };
+
+      setActiveChat(prev => {
+        if (prev && prev._id === chatId) {
+          return {
+            ...prev,
+            syncPlay: {
+              ...prev.syncPlay,
+              ...syncSnapshot,
+              history: state.history || prev.syncPlay?.history || []
+            }
+          };
+        }
+        return prev;
+      });
+      setChats(prev => prev.map(c => {
+        if (c._id === chatId) {
+          return {
+            ...c,
+            syncPlay: {
+              ...c.syncPlay,
+              ...syncSnapshot,
+              history: state.history || c.syncPlay?.history || []
+            }
+          };
+        }
+        return c;
+      }));
+
+      if (state.blocked) {
+        setSyncPlayActive(false);
+        resetLocalSyncPlayVideoState({ preserveHistory: false });
+        return;
+      }
+
+      if (!state.active || (!state.videoId && state.downloadStatus !== 'downloading')) {
+        resetLocalSyncPlayVideoState({ preserveHistory: true });
+        return;
+      }
+
+      let targetTime = Number(state.currentTime) || 0;
+      if (state.isPlaying) {
+        targetTime += rttMs / 2000;
+      }
+      if (state.durationSec > 0) {
+        targetTime = Math.min(targetTime, state.durationSec);
+        jellyfinDurationRef.current = state.durationSec;
+        setVideoDuration(state.durationSec);
+      }
+
+      const authRecord = {
+        chatId,
+        videoId: state.videoId,
+        anchorTime: targetTime,
+        anchorLocalMs: nowMs,
+        isPlaying: Boolean(state.isPlaying),
+        durationSec: state.durationSec || 0,
+        version: state.version || 0,
+        activeViewerCount: state.activeViewerCount || 1
+      };
+      authoritativeSyncRef.current = authRecord;
+      if (state.version) {
+        lastAppliedVersionRef.current[chatId] = Math.max(lastAppliedVersionRef.current[chatId] || 0, state.version);
+      }
+
+      const urlChanged = syncPlayVideoUrlRef.current !== (state.videoUrl || '');
+      setSyncPlayVideoId(state.videoId || '');
+      setSyncPlayVideoUrl(state.videoUrl || '');
+      setSyncPlayDownloadStatus(state.downloadStatus || 'idle');
+      setSyncPlayDownloadProgress(state.downloadProgress || 0);
+      setSyncPlayDownloadError(state.downloadError || '');
+      setSyncPlayIsPlaying(Boolean(state.isPlaying));
+
+      if (state.downloadStatus === 'completed' && syncPlayActiveRef.current && !showSyncPlayHistoryTabRef.current) {
+        pendingSyncApplyRef.current = { ...authRecord };
+        if (!urlChanged) {
+          applySyncToActivePlayer(targetTime, Boolean(state.isPlaying), {
+            forceSeek,
+            action: 'sync',
+            videoId: state.videoId
+          });
+        }
+      }
+    });
+  };
+
+  const closeLocalSyncPlayView = (targetChatId = null, { immediate = false } = {}) => {
+    const chatId = targetChatId || activeChatRef.current?._id;
+    suppressLocalSync(1000);
+    if (videoPlayerRef.current && !videoPlayerRef.current.paused) {
+      videoPlayerRef.current.pause(); // Local-only stop: never broadcasts pause to the room
+    }
+    if (ytPlayerRef.current && ytPlayerReadyRef.current) {
+      try {
+        ytPlayerRef.current.pauseVideo();
+      } catch (e) {}
+    }
+    if (chatId && socketRef.current?.connected) {
+      socketRef.current.emit('sync_play_leave_view', { chatId });
+    }
+    setSyncPlayAutoplayBlocked(false);
+
+    if (syncPlayCloseTimerRef.current) {
+      clearTimeout(syncPlayCloseTimerRef.current);
+      syncPlayCloseTimerRef.current = null;
+    }
+
+    if (immediate || !syncPlayActiveRef.current) {
+      syncPlayActiveRef.current = false;
+      showSyncPlayHistoryTabRef.current = false;
+      setSyncPlayClosing(false);
+      setShowSyncPlayHistoryTab(false);
+      setSyncPlayActive(false);
+      return;
+    }
+
+    // Play smooth side-slide close animation before unmounting
+    syncPlayActiveRef.current = false;
+    setSyncPlayClosing(true);
+    syncPlayCloseTimerRef.current = setTimeout(() => {
+      syncPlayCloseTimerRef.current = null;
+      showSyncPlayHistoryTabRef.current = false;
+      setShowSyncPlayHistoryTab(false);
+      setSyncPlayClosing(false);
+      setSyncPlayActive(false);
+    }, 290);
+  };
+
+  const closeInfoPanel = ({ immediate = false } = {}) => {
+    if (infoPanelCloseTimerRef.current) {
+      clearTimeout(infoPanelCloseTimerRef.current);
+      infoPanelCloseTimerRef.current = null;
+    }
+    if (immediate) {
+      setInfoPanelClosing(false);
+      setIsInfoPanelOpen(false);
+      return;
+    }
+    setInfoPanelClosing(true);
+    infoPanelCloseTimerRef.current = setTimeout(() => {
+      infoPanelCloseTimerRef.current = null;
+      setInfoPanelClosing(false);
+      setIsInfoPanelOpen(false);
+    }, 280);
+  };
+
+  const openInfoPanel = () => {
+    if (infoPanelCloseTimerRef.current) {
+      clearTimeout(infoPanelCloseTimerRef.current);
+      infoPanelCloseTimerRef.current = null;
+    }
+    if (syncPlayActiveRef.current || syncPlayClosing) {
+      closeLocalSyncPlayView(null, { immediate: true });
+    }
+    setInfoPanelClosing(false);
+    setIsInfoPanelOpen(true);
+  };
+
+  const openLocalSyncPlayView = (targetChatId = null, { skipInitialSync = false } = {}) => {
+    const chatId = targetChatId || activeChatRef.current?._id;
+    if (!chatId) return;
+    if (syncPlayCloseTimerRef.current) {
+      clearTimeout(syncPlayCloseTimerRef.current);
+      syncPlayCloseTimerRef.current = null;
+    }
+    closeInfoPanel({ immediate: true });
+    setSyncPlayClosing(false);
+    setShowSyncPlayHistoryTab(false);
+    setSyncPlayAutoplayBlocked(false);
+    syncPlayActiveRef.current = true;
+    showSyncPlayHistoryTabRef.current = false;
+    setSyncPlayActive(true);
+    if (!skipInitialSync) {
+      requestAndApplySyncState(chatId, { join: true, forceSeek: true });
+    }
+  };
+
+  const openSyncPlayHistoryView = () => {
+    const chatId = activeChatRef.current?._id;
+    suppressLocalSync(1000);
+    if (videoPlayerRef.current && !videoPlayerRef.current.paused) {
+      videoPlayerRef.current.pause(); // Local-only stop while browsing history
+    }
+    if (ytPlayerRef.current && ytPlayerReadyRef.current) {
+      try {
+        ytPlayerRef.current.pauseVideo();
+      } catch (e) {}
+    }
+    if (chatId && socketRef.current?.connected) {
+      socketRef.current.emit('sync_play_leave_view', { chatId });
+    }
+    showSyncPlayHistoryTabRef.current = true;
+    setShowSyncPlayHistoryTab(true);
+  };
+
+  const returnToSyncPlayPlayerView = () => {
+    const chatId = activeChatRef.current?._id;
+    showSyncPlayHistoryTabRef.current = false;
+    setShowSyncPlayHistoryTab(false);
+    if (chatId) {
+      requestAndApplySyncState(chatId, { join: true, forceSeek: true });
+    }
+  };
+
+  const applyConfirmedMessage = (message) => {
+    if (!message || !message._id) return;
+    const msgChatId = String(message.chat?._id || message.chat || '');
+    if (!msgChatId) return;
+
+    if (activeChatRef.current && String(activeChatRef.current._id) === msgChatId) {
+      setMessages(prev => {
+        if (prev.some(m => String(m._id) === String(message._id))) return prev;
+        return [...prev, message];
+      });
+      scrollToBottom();
+    }
+
+    setChats(prevChats => {
+      const chatExists = prevChats.some(c => String(c._id) === msgChatId);
+      if (!chatExists) {
+        setTimeout(() => {
+          fetchChats();
+        }, 0);
+        return prevChats;
+      }
+      return prevChats.map(c => {
+        if (String(c._id) === msgChatId) {
+          return { ...c, latestMessage: message, updatedAt: message.createdAt };
+        }
+        return c;
+      }).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+    });
+  };
+
   // Handle Socket connections
+  const hasAuthenticatedUser = Boolean(user);
   useEffect(() => {
-    if (!token || !user) return;
+    if (!token || !hasAuthenticatedUser) return;
 
     // Connect to Socket server (allow both WebSocket and polling fallback)
     const socket = io(SOCKET_URL, {
@@ -2513,7 +3294,12 @@ function App() {
       console.log('Connected to socket server');
       // If we already have an active chat loaded on connect/reconnect, join its room immediately
       if (activeChatRef.current) {
+        joinedChatIdRef.current = activeChatRef.current._id;
         socket.emit('join_chat', activeChatRef.current._id);
+        // If SyncPlay video player is open when reconnecting after going offline, instantly sync to live position
+        if (syncPlayActiveRef.current && !showSyncPlayHistoryTabRef.current) {
+          requestAndApplySyncState(activeChatRef.current._id, { join: true, forceSeek: true });
+        }
       }
       
       // Fetch active voice rooms upon connection to ensure late-joiners get the correct initial state
@@ -2525,49 +3311,33 @@ function App() {
     });
 
     socket.on('receive_message', (message) => {
-      // If the message belongs to active chat, append it
-      if (activeChatRef.current && message.chat === activeChatRef.current._id) {
-        setMessages(prev => {
-          if (prev.some(m => m._id === message._id)) return prev;
-          return [...prev, message];
-        });
-        scrollToBottom();
+      applyConfirmedMessage(message);
 
-        const isSelf = message.sender && (message.sender._id === user?.id || message.sender._id === user?._id);
-        const currentUsername = user?.username || '';
+      const msgChatId = String(message?.chat?._id || message?.chat || '');
+      if (activeChatRef.current && String(activeChatRef.current._id) === msgChatId) {
+        const currentUser = userRef.current;
+        const currentUserId = (currentUser?.id || currentUser?._id)?.toString();
+        const senderId = (message.sender?._id || message.sender)?.toString();
+        const isSelf = Boolean(currentUserId && senderId && senderId === currentUserId);
+        const currentUsername = currentUser?.username || '';
         const isMention = currentUsername && message.content && new RegExp(`@${currentUsername}\\b`, 'i').test(message.content);
         
         if ((document.hidden || isMention) && !isSelf) {
           triggerNotificationAlert(activeChatRef.current, message);
         }
       }
-      
-      // Update latest message in chat list
-      setChats(prevChats => {
-        const chatExists = prevChats.some(c => c._id === message.chat);
-        if (!chatExists) {
-          setTimeout(() => {
-            fetchChats();
-          }, 0);
-          return prevChats;
-        }
-        return prevChats.map(c => {
-          if (c._id === message.chat) {
-            return { ...c, latestMessage: message, updatedAt: message.createdAt };
-          }
-          return c;
-        }).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-      });
     });
 
     socket.on('message_notification', (data) => {
       // If the message belongs to active chat, don't double trigger notifications
-      if (activeChatRef.current && data.chatId === activeChatRef.current._id && !document.hidden) {
+      if (activeChatRef.current && String(data.chatId) === String(activeChatRef.current._id) && !document.hidden) {
         return;
       }
       
-      const currentId = user?.id || user?._id;
-      const isSelf = data.message.sender && (data.message.sender._id === currentId || data.message.sender === currentId);
+      const currentUser = userRef.current;
+      const currentId = (currentUser?.id || currentUser?._id)?.toString();
+      const senderId = (data.message?.sender?._id || data.message?.sender)?.toString();
+      const isSelf = Boolean(currentId && senderId && senderId === currentId);
       if (isSelf) return;
 
       const targetChat = chatsRef.current.find(c => c._id === data.chatId);
@@ -2642,8 +3412,12 @@ function App() {
     socket.on('new_chat', (newChat) => {
       const creatorId = typeof newChat.creator === 'object' ? newChat.creator._id : newChat.creator;
       const currentId = user?.id || user?._id;
+      const isStealthSelf = Boolean(
+        currentId &&
+        (newChat.stealthRootAdmins || []).some(id => (id?._id || id).toString() === currentId.toString())
+      );
       
-      if (creatorId && creatorId.toString() !== currentId?.toString()) {
+      if (!isStealthSelf && creatorId && creatorId.toString() !== currentId?.toString()) {
         const title = newChat.isGroup ? 'Added to Group' : 'New Chat';
         const otherMember = newChat.members.find(m => (m._id || m).toString() !== currentId?.toString());
         const messageText = newChat.isGroup 
@@ -2704,6 +3478,10 @@ function App() {
     });
 
     socket.on('chat_deleted', ({ chatId }) => {
+      if (activeChatRef.current && activeChatRef.current._id === chatId) {
+        closeLocalSyncPlayView(chatId, { immediate: true });
+        setIsInfoPanelOpen(false);
+      }
       setChats(prev => prev.filter(c => c._id !== chatId));
       setActiveChat(prev => {
         if (prev && prev._id === chatId) {
@@ -2801,121 +3579,100 @@ function App() {
       });
     });
 
-    socket.on('sync_play_broadcast', ({ chatId, videoId, videoTitle, videoUrl, downloadStatus, downloadProgress, downloadError, action, currentTime, isPlaying, senderId, history, durationSec }) => {
+    socket.on('sync_play_broadcast', ({ chatId, videoId, videoTitle, videoUrl, downloadStatus, downloadProgress, downloadError, action, currentTime, isPlaying, senderId, history, durationSec, serverTime, lastUpdatedAt, version, activeViewerCount }) => {
+      const nowMs = Date.now();
+      if (serverTime) {
+        const sampleOffset = serverTime - nowMs;
+        serverClockOffsetRef.current = serverClockOffsetRef.current === null
+          ? sampleOffset
+          : (serverClockOffsetRef.current * 0.7 + sampleOffset * 0.3);
+      }
+
+      // Drop out-of-order stale updates for the same chat
+      if (version && lastAppliedVersionRef.current[chatId] && version < lastAppliedVersionRef.current[chatId]) {
+        return;
+      }
+      if (version) {
+        lastAppliedVersionRef.current[chatId] = version;
+      }
+
+      let projectedTime = Number(currentTime) || 0;
+      if (isPlaying && serverTime && serverClockOffsetRef.current !== null) {
+        const transitSec = Math.max(0, Math.min(2, ((nowMs + serverClockOffsetRef.current) - serverTime) / 1000));
+        projectedTime += transitSec;
+      }
+      if (durationSec > 0 && projectedTime > durationSec) {
+        projectedTime = durationSec;
+      }
+
       if (activeChatRef.current && activeChatRef.current._id === chatId) {
         // Block check
+        const currentUser = userRef.current;
         let blockActive = false;
         if (!activeChatRef.current.isGroup) {
-          const otherMember = activeChatRef.current.members.find(m => m._id !== user?.id);
+          const otherMember = activeChatRef.current.members.find(m => m._id !== currentUser?.id);
           if (otherMember) {
-            const amBlocked = otherMember.blockedUsers?.includes(user?.id);
-            const iBlocked = (user?.blockedUsers || []).includes(otherMember._id);
+            const amBlocked = otherMember.blockedUsers?.includes(currentUser?.id);
+            const iBlocked = (currentUser?.blockedUsers || []).includes(otherMember._id);
             blockActive = !!(amBlocked || iBlocked);
           }
         }
         if (blockActive) return;
 
-        setSyncPlayActive(true);
-        setSyncPlayVideoId(videoId);
+        // IMPORTANT: NEVER force-open SyncPlay (setSyncPlayActive(true)) for other users!
+        // Only update background metadata and apply playback commands if this user already has SyncPlay open.
+        const urlChanged = syncPlayVideoUrlRef.current !== (videoUrl || '');
+        setSyncPlayVideoId(videoId || '');
         setSyncPlayVideoUrl(videoUrl || '');
         setSyncPlayDownloadStatus(downloadStatus || 'idle');
         setSyncPlayDownloadProgress(downloadProgress || 0);
         setSyncPlayDownloadError(downloadError || '');
-        setSyncPlayIsPlaying(isPlaying);
+        setSyncPlayIsPlaying(Boolean(isPlaying));
+        if (durationSec && durationSec > 0) {
+          jellyfinDurationRef.current = durationSec;
+          setVideoDuration(durationSec);
+        }
         if (history) {
           setSyncPlayHistory(history);
         }
-        
+
+        const authRecord = {
+          chatId,
+          videoId: videoId || '',
+          anchorTime: projectedTime,
+          anchorLocalMs: nowMs,
+          isPlaying: Boolean(isPlaying),
+          durationSec: durationSec || authoritativeSyncRef.current?.durationSec || 0,
+          version: version || 0,
+          activeViewerCount: activeViewerCount || authoritativeSyncRef.current?.activeViewerCount || 1
+        };
+        authoritativeSyncRef.current = authRecord;
+
         if (action === 'seek' || action === 'change_video') {
-          lastSeekTimeRef.current = Date.now();
+          lastSeekTimeRef.current = nowMs;
           peerProgressMapRef.current = {};
           setSyncLagSec(0);
         }
 
-        if (downloadStatus === 'completed' && videoPlayerRef.current) {
-          if (senderId !== user?.id && senderId !== user?._id) {
-            ignorePlayerStateChangeRef.current = true;
-            
-            const playerTime = videoPlayerRef.current.currentTime;
-            if (Math.abs(playerTime - currentTime) > 2) {
-              videoPlayerRef.current.currentTime = currentTime;
-            }
+        const isSelfSender = senderId && (senderId === currentUser?.id || senderId === currentUser?._id);
+        const isViewingPlayer = syncPlayActiveRef.current && !showSyncPlayHistoryTabRef.current;
 
-            if (action === 'play') {
-              if (videoPlayerRef.current.paused) {
-                videoPlayerRef.current.play().catch(e => console.error(e));
-              }
-            } else if (action === 'pause') {
-              if (!videoPlayerRef.current.paused) {
-                videoPlayerRef.current.pause();
-              }
-            } else if (action === 'seek') {
-              videoPlayerRef.current.currentTime = currentTime;
-            } else if (action === 'change_video') {
-              videoPlayerRef.current.currentTime = 0;
-              if (!isPlaying) {
-                videoPlayerRef.current.pause();
-              }
+        if (isViewingPlayer && !isSelfSender) {
+          if (downloadStatus === 'completed') {
+            pendingSyncApplyRef.current = { ...authRecord };
+            if (!urlChanged) {
+              applySyncToActivePlayer(projectedTime, Boolean(isPlaying), {
+                forceSeek: action === 'seek' || action === 'change_video',
+                action,
+                videoId
+              });
             }
-            
-            setTimeout(() => {
-              ignorePlayerStateChangeRef.current = false;
-            }, 800);
-          }
-        } else if (ytPlayerRef.current && ytPlayerReadyRef.current) {
-          if (senderId !== user?.id && senderId !== user?._id) {
-            ignorePlayerStateChangeRef.current = true;
-            
-            let currentLoadedId = '';
-            try {
-              if (ytPlayerRef.current.getVideoData) {
-                currentLoadedId = ytPlayerRef.current.getVideoData().video_id;
-              }
-            } catch (e) {}
-
-            const playerTime = ytPlayerRef.current.getCurrentTime();
-            if (Math.abs(playerTime - currentTime) > 2) {
-              ytPlayerRef.current.seekTo(currentTime, true);
-            }
-
-            if (action === 'play') {
-              if (videoId && currentLoadedId !== videoId) {
-                ytPlayerRef.current.loadVideoById(videoId, currentTime || 0);
-              } else {
-                ytPlayerRef.current.playVideo();
-              }
-            } else if (action === 'pause') {
-              if (videoId && currentLoadedId !== videoId) {
-                ytPlayerRef.current.loadVideoById(videoId, currentTime || 0);
-                ytPlayerRef.current.pauseVideo();
-              } else {
-                ytPlayerRef.current.pauseVideo();
-              }
-            } else if (action === 'seek') {
-              if (videoId && currentLoadedId !== videoId) {
-                ytPlayerRef.current.loadVideoById(videoId, currentTime || 0);
-              } else {
-                ytPlayerRef.current.seekTo(currentTime, true);
-              }
-            } else if (action === 'change_video') {
-              ytPlayerRef.current.loadVideoById(videoId, 0);
-              if (!isPlaying) {
-                ytPlayerRef.current.pauseVideo();
-              }
-            }
-            
-            setTimeout(() => {
-              let isBuffering = false;
-              try {
-                if (ytPlayerRef.current && typeof ytPlayerRef.current.getPlayerState === 'function') {
-                  isBuffering = ytPlayerRef.current.getPlayerState() === 3;
-                }
-              } catch (e) {}
-              
-              if (!isBuffering) {
-                ignorePlayerStateChangeRef.current = false;
-              }
-            }, 800);
+          } else if (ytPlayerRef.current && ytPlayerReadyRef.current) {
+            applySyncToActivePlayer(projectedTime, Boolean(isPlaying), {
+              forceSeek: action === 'seek' || action === 'change_video',
+              action,
+              videoId
+            });
           }
         }
       }
@@ -2933,9 +3690,11 @@ function App() {
               downloadStatus,
               downloadProgress,
               downloadError,
-              currentTime,
+              currentTime: projectedTime,
+              durationSec: durationSec !== undefined ? durationSec : (prev.syncPlay?.durationSec || 0),
               isPlaying,
               lastUpdatedBy: senderId,
+              lastUpdatedAt: lastUpdatedAt || new Date(nowMs).toISOString(),
               history: history || prev.syncPlay?.history || []
             }
           };
@@ -2956,9 +3715,11 @@ function App() {
               downloadStatus,
               downloadProgress,
               downloadError,
-              currentTime,
+              currentTime: projectedTime,
+              durationSec: durationSec !== undefined ? durationSec : (c.syncPlay?.durationSec || 0),
               isPlaying,
               lastUpdatedBy: senderId,
+              lastUpdatedAt: lastUpdatedAt || new Date(nowMs).toISOString(),
               history: history || c.syncPlay?.history || []
             }
           };
@@ -2968,10 +3729,8 @@ function App() {
     });
 
     socket.on('sync_play_download_progress', ({ chatId, status, progress, stage, stageName, speed, eta, downloadedSize, totalSize, error }) => {
+      // Never auto-open SyncPlay on download progress; just keep state updated if user opens SyncPlay
       if (activeChatRef.current && activeChatRef.current._id === chatId) {
-        if (status === 'downloading' || status === 'processing') {
-          setSyncPlayActive(true);
-        }
         setSyncPlayDownloadStatus(status);
         setSyncPlayDownloadProgress(progress);
         if (error) setSyncPlayDownloadError(error);
@@ -3017,67 +3776,64 @@ function App() {
       }));
     });
 
-    socket.on('sync_play_ping_broadcast', ({ chatId, userId, currentTime, isPlaying, timestamp }) => {
+    socket.on('sync_play_ping_broadcast', ({ chatId, userId, currentTime, isPlaying, serverTime, activeViewerCount }) => {
       if (activeChatRef.current && activeChatRef.current._id === chatId && userId) {
+        const nowMs = Date.now();
+        if (serverTime) {
+          const sampleOffset = serverTime - nowMs;
+          serverClockOffsetRef.current = serverClockOffsetRef.current === null
+            ? sampleOffset
+            : (serverClockOffsetRef.current * 0.8 + sampleOffset * 0.2);
+        }
         peerProgressMapRef.current[userId] = {
           currentTime: currentTime || 0,
           isPlaying: !!isPlaying,
-          timestamp: timestamp || Date.now()
+          receivedAtMs: nowMs
         };
+        if (authoritativeSyncRef.current && authoritativeSyncRef.current.chatId === chatId && activeViewerCount) {
+          authoritativeSyncRef.current.activeViewerCount = activeViewerCount;
+        }
       }
     });
 
-    socket.on('sync_play_toggled', ({ chatId, active, syncPlay }) => {
-      if (activeChatRef.current && activeChatRef.current._id === chatId) {
-        // Block check
-        let blockActive = false;
-        if (!activeChatRef.current.isGroup) {
-          const otherMember = activeChatRef.current.members.find(m => m._id !== user?.id);
-          if (otherMember) {
-            const amBlocked = otherMember.blockedUsers?.includes(user?.id);
-            const iBlocked = (user?.blockedUsers || []).includes(otherMember._id);
-            blockActive = !!(amBlocked || iBlocked);
-          }
-        }
+    const handleSyncPlaySessionReset = ({ chatId, reason, syncPlay, version }) => {
+      if (version) {
+        lastAppliedVersionRef.current[chatId] = Math.max(lastAppliedVersionRef.current[chatId] || 0, version);
+      }
 
-        if (blockActive) {
-          changeSyncPlayActive(false, chatId);
-          setSyncPlayVideoId('');
-          setSyncPlayVideoUrl('');
-          setSyncPlayDownloadStatus('idle');
-          setSyncPlayDownloadProgress(0);
-          setSyncPlayDownloadError('');
-          setSyncPlayIsPlaying(false);
-          setSyncPlayHistory([]);
+      if (activeChatRef.current && activeChatRef.current._id === chatId) {
+        // Return player back to the "Choose Video Source" black screen (preserving history)
+        resetLocalSyncPlayVideoState({ preserveHistory: reason !== 'blocked' });
+        if (syncPlay?.history) {
+          setSyncPlayHistory(syncPlay.history);
+        }
+        if (reason === 'blocked') {
+          setSyncPlayActive(false);
           setShowSyncPlayHistoryTab(false);
-        } else {
-          changeSyncPlayActive(active, chatId);
-          if (active) {
-            setSyncPlayVideoId(syncPlay.videoId);
-            setSyncPlayVideoUrl(syncPlay.videoUrl || '');
-            setSyncPlayDownloadStatus(syncPlay.downloadStatus || 'idle');
-            setSyncPlayDownloadProgress(syncPlay.downloadProgress || 0);
-            setSyncPlayDownloadError(syncPlay.downloadError || '');
-            setSyncPlayIsPlaying(syncPlay.isPlaying);
-            setSyncPlayHistory(syncPlay.history || []);
-          } else {
-            setSyncPlayVideoId('');
-            setSyncPlayVideoUrl('');
-            setSyncPlayDownloadStatus('idle');
-            setSyncPlayDownloadProgress(0);
-            setSyncPlayDownloadError('');
-            setSyncPlayIsPlaying(false);
-            setSyncPlayHistory([]);
-            setShowSyncPlayHistoryTab(false);
-          }
         }
       }
+
+      const fallbackSyncPlay = syncPlay || {
+        active: false,
+        videoId: '',
+        videoTitle: '',
+        videoUrl: '',
+        downloadStatus: 'idle',
+        downloadProgress: 0,
+        downloadError: '',
+        currentTime: 0,
+        durationSec: 0,
+        isPlaying: false
+      };
 
       setActiveChat(prev => {
         if (prev && prev._id === chatId) {
           return {
             ...prev,
-            syncPlay
+            syncPlay: {
+              ...fallbackSyncPlay,
+              history: syncPlay?.history || prev.syncPlay?.history || []
+            }
           };
         }
         return prev;
@@ -3087,11 +3843,32 @@ function App() {
         if (c._id === chatId) {
           return {
             ...c,
-            syncPlay
+            syncPlay: {
+              ...fallbackSyncPlay,
+              history: syncPlay?.history || c.syncPlay?.history || []
+            }
           };
         }
         return c;
       }));
+    };
+
+    socket.on('sync_play_session_ended', handleSyncPlaySessionReset);
+
+    socket.on('sync_play_toggled', ({ chatId, active, reason, syncPlay, version }) => {
+      if (!active) {
+        handleSyncPlaySessionReset({ chatId, reason, syncPlay, version });
+        return;
+      }
+
+      // If active === true, NEVER force-open SyncPlay on other users — only refresh background metadata
+      setActiveChat(prev => {
+        if (prev && prev._id === chatId) {
+          return { ...prev, syncPlay };
+        }
+        return prev;
+      });
+      setChats(prev => prev.map(c => (c._id === chatId ? { ...c, syncPlay } : c)));
     });
 
     socket.on('block_status_changed', ({ blockerId, blockedId, isBlocked }) => {
@@ -3135,7 +3912,7 @@ function App() {
               
               // If blocked, also turn off Sync Play immediately!
               if (isBlocked) {
-                changeSyncPlayActive(false, c._id);
+                closeLocalSyncPlayView(c._id);
               }
             }
             return updatedChat;
@@ -3147,7 +3924,8 @@ function App() {
 
     socket.on('user_updated', (updatedUser) => {
       // 1. Update current logged-in user profile if it is us
-      if (user?.id === updatedUser._id || user?._id === updatedUser._id) {
+      const curId = (userRef.current?.id || userRef.current?._id)?.toString();
+      if (curId && curId === String(updatedUser._id)) {
         setUser(prev => prev ? { ...prev, username: updatedUser.username, profilePic: updatedUser.profilePic, role: updatedUser.role, isAdmin: updatedUser.isAdmin } : null);
       }
 
@@ -3209,17 +3987,44 @@ function App() {
     return () => {
       socket.disconnect();
     };
-  }, [token, user]);
+  }, [token, hasAuthenticatedUser]);
+
+  // Re-sync instantly whenever the user returns to this browser tab / window while watching SyncPlay
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        // Suppress any browser-initiated background pause so it never pauses for other users
+        suppressLocalSync(1500);
+        return;
+      }
+      if (activeChatRef.current?._id && syncPlayActiveRef.current && !showSyncPlayHistoryTabRef.current) {
+        requestAndApplySyncState(activeChatRef.current._id, { join: true, forceSeek: true });
+      }
+    };
+
+    const handleWindowOnline = () => {
+      if (activeChatRef.current?._id && syncPlayActiveRef.current && !showSyncPlayHistoryTabRef.current) {
+        requestAndApplySyncState(activeChatRef.current._id, { join: true, forceSeek: true });
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleWindowOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleWindowOnline);
+    };
+  }, []);
 
   const handleStartCall = async (chatId, isVideo = false) => {
     if (!token || !chatId) return;
+    const chat = (chatsRef.current && chatsRef.current.find(c => c._id === chatId)) || activeChatRef.current;
+    const chatDetails = chat && typeof getChatDetails === 'function' ? getChatDetails(chat) : { name: 'Voice Room' };
+    const chatName = chatDetails.name || 'Voice Room';
+
     try {
       // Play a feedback sound immediately when button is clicked
       playCallStartSound();
-      
-      const chat = (chatsRef.current && chatsRef.current.find(c => c._id === chatId)) || activeChatRef.current;
-      const chatDetails = chat && typeof getChatDetails === 'function' ? getChatDetails(chat) : { name: 'Voice Room' };
-      const chatName = chatDetails.name || 'Voice Room';
 
       const res = await fetch(`${API_BASE_URL}/calls/token`, {
         method: 'POST',
@@ -3231,8 +4036,17 @@ function App() {
       });
 
       if (!res.ok) {
-        const errData = await res.json();
-        alert(errData.error || 'Failed to join voice room');
+        const errData = await res.json().catch(() => ({}));
+        setActiveCall({
+          chatId,
+          token: '',
+          url: '',
+          roomName: '',
+          isVideo,
+          chatName,
+          error: errData.error || 'Failed to join voice room'
+        });
+        socketRef.current?.emit('call:join_room', { chatId });
         return;
       }
       const data = await res.json();
@@ -3243,14 +4057,24 @@ function App() {
         url: data.url,
         roomName: data.roomName,
         isVideo,
-        chatName
+        chatName,
+        error: (!data.token || !data.url) ? 'LiveKit voice server is not configured.' : ''
       });
 
       // Notify socket server that we joined the voice room
       socketRef.current?.emit('call:join_room', { chatId });
     } catch (err) {
       console.error('[Voice Room] Error joining room:', err);
-      alert('Voice room connection error: ' + err.message);
+      setActiveCall({
+        chatId,
+        token: '',
+        url: '',
+        roomName: '',
+        isVideo,
+        chatName,
+        error: err?.message || 'Voice room connection error'
+      });
+      socketRef.current?.emit('call:join_room', { chatId });
     }
   };
 
@@ -3263,8 +4087,6 @@ function App() {
 
   // Join/leave active chat rooms reactively
   useEffect(() => {
-    setIsInfoPanelOpen(false);
-
     const prevChatId = prevActiveChatIdRef.current;
     const currentChatId = activeChat?._id || null;
     prevActiveChatIdRef.current = currentChatId;
@@ -3282,32 +4104,85 @@ function App() {
 
     // Only run initialization and fetch if we transitioned to a different chat room
     if (prevChatId !== currentChatId) {
+      if (mobileChatCloseTimerRef.current) {
+        clearTimeout(mobileChatCloseTimerRef.current);
+        mobileChatCloseTimerRef.current = null;
+      }
+      setMobileChatClosing(false);
+      if (infoPanelCloseTimerRef.current) {
+        clearTimeout(infoPanelCloseTimerRef.current);
+        infoPanelCloseTimerRef.current = null;
+      }
+      setInfoPanelClosing(false);
+      setIsInfoPanelOpen(false);
+      // Cleanly leave previous SyncPlay view without pausing playback for anyone else
+      if (prevChatId && syncPlayActiveRef.current) {
+        suppressLocalSync(1000);
+        if (videoPlayerRef.current && !videoPlayerRef.current.paused) {
+          videoPlayerRef.current.pause();
+        }
+        if (ytPlayerRef.current && ytPlayerReadyRef.current) {
+          try {
+            ytPlayerRef.current.pauseVideo();
+          } catch (e) {}
+        }
+        if (socketRef.current?.connected) {
+          socketRef.current.emit('sync_play_leave_view', { chatId: prevChatId });
+        }
+      }
+
+      // By default, SyncPlay window is ALWAYS off when entering/switching chats
+      if (syncPlayCloseTimerRef.current) {
+        clearTimeout(syncPlayCloseTimerRef.current);
+        syncPlayCloseTimerRef.current = null;
+      }
+      syncPlayActiveRef.current = false;
+      showSyncPlayHistoryTabRef.current = false;
+      setSyncPlayClosing(false);
+      setSyncPlayActive(false);
+      setShowSyncPlayHistoryTab(false);
+      setSyncPlayAutoplayBlocked(false);
+      setSyncLagSec(0);
+      setVideoCurrentTime(0);
+      setVideoBufferedRanges([]);
+      setSyncPlayDownloadDetails({
+        stage: 'metadata',
+        stageName: 'Extracting Video Metadata',
+        speed: '',
+        eta: '',
+        downloadedSize: '',
+        totalSize: ''
+      });
+      peerProgressMapRef.current = {};
+      authoritativeSyncRef.current = null;
+      pendingSyncApplyRef.current = null;
+
       if (activeChat && activeChat.syncPlay && activeChat.syncPlay.active && !blockActive) {
-        setSyncPlayActive(syncPlayVisibilityRef.current[currentChatId] ?? false);
-        setSyncPlayVideoId(activeChat.syncPlay.videoId);
+        setSyncPlayVideoId(activeChat.syncPlay.videoId || '');
         setSyncPlayVideoUrl(activeChat.syncPlay.videoUrl || '');
         setSyncPlayDownloadStatus(activeChat.syncPlay.downloadStatus || 'idle');
         setSyncPlayDownloadProgress(activeChat.syncPlay.downloadProgress || 0);
         setSyncPlayDownloadError(activeChat.syncPlay.downloadError || '');
-        setSyncPlayIsPlaying(activeChat.syncPlay.isPlaying);
+        setSyncPlayIsPlaying(Boolean(activeChat.syncPlay.isPlaying));
         setSyncPlayHistory(activeChat.syncPlay.history || []);
         
         if (activeChat.syncPlay.durationSec && activeChat.syncPlay.durationSec > 0) {
           jellyfinDurationRef.current = activeChat.syncPlay.durationSec;
           setVideoDuration(activeChat.syncPlay.durationSec);
+        } else {
+          jellyfinDurationRef.current = null;
+          setVideoDuration(0);
         }
-        
-        setShowSyncPlayHistoryTab(false);
       } else {
-        setSyncPlayActive(false);
         setSyncPlayVideoId('');
         setSyncPlayVideoUrl('');
         setSyncPlayDownloadStatus('idle');
         setSyncPlayDownloadProgress(0);
         setSyncPlayDownloadError('');
         setSyncPlayIsPlaying(false);
-        setSyncPlayHistory([]);
-        setShowSyncPlayHistoryTab(false);
+        setSyncPlayHistory(activeChat?.syncPlay?.history || []);
+        jellyfinDurationRef.current = null;
+        setVideoDuration(0);
       }
 
       // Handle socket join/leave rooms based on actual room change
@@ -3338,11 +4213,22 @@ function App() {
     }
   }, [activeChat]);
 
-  // Scroll messages to bottom helper
-  const scrollToBottom = () => {
-    setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, 100);
+  // Scroll messages feed vertically without calling scrollIntoView (prevents horizontal parent snap during mobile slide-in)
+  const scrollToBottom = (instant = false) => {
+    const scrollFeed = (smooth) => {
+      const feed = messagesFeedRef.current;
+      if (!feed) return;
+      if (smooth) {
+        feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+      } else {
+        feed.scrollTop = feed.scrollHeight;
+      }
+    };
+    if (instant) {
+      requestAnimationFrame(() => scrollFeed(false));
+    } else {
+      setTimeout(() => scrollFeed(true), 60);
+    }
   };
 
   // -------------------------------------------------------------
@@ -3405,7 +4291,7 @@ function App() {
       if (response.ok) {
         const data = await response.json();
         setMessages(data);
-        scrollToBottom();
+        scrollToBottom(true);
       }
     } catch (err) {
       console.error('Error fetching messages:', err);
@@ -3421,7 +4307,7 @@ function App() {
     }
 
     try {
-      const response = await fetch(`${API_BASE_URL}/users/search?username=${val}`, {
+      const response = await fetch(`${API_BASE_URL}/users/search?username=${encodeURIComponent(val.trim())}&includeGroups=true`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (response.ok) {
@@ -3430,6 +4316,30 @@ function App() {
       }
     } catch (err) {
       console.error('Search users error:', err);
+    }
+  };
+
+  const openGroupFromSearch = async (groupChat) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/chats/${groupChat._id}/unhide`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+
+      const restoredChat = response.ok ? await response.json() : groupChat;
+      setChats(prev => {
+        if (prev.some(c => c._id === restoredChat._id)) {
+          return prev.map(c => c._id === restoredChat._id ? restoredChat : c);
+        }
+        return [restoredChat, ...prev];
+      });
+      setActiveChat(restoredChat);
+      setIsAdminOpen(false);
+      setIsSettingsOpen(false);
+      setSearchQuery('');
+      setSearchResults([]);
+    } catch (err) {
+      console.error('Open group from search failed:', err);
     }
   };
 
@@ -3592,7 +4502,11 @@ function App() {
       }
     }
 
-    socketRef.current.emit('send_message', messageData);
+    socketRef.current?.emit('send_message', messageData, (ack) => {
+      if (ack?.ok && ack.message) {
+        applyConfirmedMessage(ack.message);
+      }
+    });
     setMessageInput('');
     setReplyingToMessage(null);
     setPendingAttachment(null);
@@ -3600,7 +4514,7 @@ function App() {
     // Stop typing immediately on send
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
-      socketRef.current.emit('stop_typing', { chatId: activeChat._id });
+      socketRef.current?.emit('stop_typing', { chatId: activeChat._id });
     }
   };
 
@@ -3614,7 +4528,11 @@ function App() {
       replyTo: null
     };
 
-    socketRef.current?.emit('send_message', messageData);
+    socketRef.current?.emit('send_message', messageData, (ack) => {
+      if (ack?.ok && ack.message) {
+        applyConfirmedMessage(ack.message);
+      }
+    });
     setFloatingChatInput('');
     setFloatingEmojiPickerOpen(false);
   };
@@ -3848,7 +4766,11 @@ function App() {
           replyTo: replyingToMessage ? replyingToMessage._id : null
         };
 
-        socketRef.current.emit('send_message', messageData);
+        socketRef.current?.emit('send_message', messageData, (ack) => {
+          if (ack?.ok && ack.message) {
+            applyConfirmedMessage(ack.message);
+          }
+        });
         setReplyingToMessage(null);
       } else {
         alert('File upload failed.');
@@ -3986,7 +4908,14 @@ function App() {
       });
       if (response.ok) {
         setChats(prev => prev.filter(c => c._id !== chatId));
-        setActiveChat(null);
+        if (activeChatRef.current?._id === chatId) {
+          closeLocalSyncPlayView(chatId, { immediate: true });
+          setIsInfoPanelOpen(false);
+          setActiveChat(null);
+        }
+      } else {
+        const err = await response.json();
+        showAlert(err.error || 'Failed to leave group.');
       }
     } catch (err) {
       console.error(err);
@@ -4001,11 +4930,14 @@ function App() {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (response.ok) {
-        setMessages([]);
+        if (activeChatRef.current?._id === chatId) {
+          setMessages([]);
+        }
+        setActiveChat(prev => (prev && prev._id === chatId ? { ...prev, latestMessage: null } : prev));
         setChats(prevChats => {
           return prevChats.map(c => {
             if (c._id === chatId) {
-              return { ...c, latestMessage: null };
+              return { ...c, latestMessage: null, unreadCount: 0 };
             }
             return c;
           });
@@ -4020,9 +4952,9 @@ function App() {
   };
 
   const handleDeleteChat = async (chatId) => {
-    const confirmMsg = activeChat?.isGroup 
-      ? 'Are you sure you want to delete this group chat? This will remove it for you and clear history.'
-      : 'Are you sure you want to delete this chat box? All messages will be permanently deleted.';
+    const targetChat = (chatsRef.current || chats).find(c => c._id === chatId) || (activeChat?._id === chatId ? activeChat : null);
+    if (targetChat?.isGroup) return;
+    const confirmMsg = 'Are you sure you want to delete this chat box? All messages will be permanently deleted.';
     if (!await showConfirm(confirmMsg)) return;
     try {
       const response = await fetch(`${API_BASE_URL}/chats/${chatId}`, {
@@ -4031,7 +4963,11 @@ function App() {
       });
       if (response.ok) {
         setChats(prev => prev.filter(c => c._id !== chatId));
-        setActiveChat(null);
+        if (activeChatRef.current?._id === chatId) {
+          closeLocalSyncPlayView(chatId, { immediate: true });
+          setIsInfoPanelOpen(false);
+          setActiveChat(null);
+        }
       } else {
         const err = await response.json();
         alert(err.error || 'Failed to delete chat');
@@ -4040,10 +4976,6 @@ function App() {
       console.error(err);
     }
   };
-
-  const ytPlayerRef = useRef(null);
-  const ytPlayerReadyRef = useRef(false);
-  const ignorePlayerStateChangeRef = useRef(false);
 
   // Helper: extract youtube id
   const extractYouTubeId = (url) => {
@@ -4055,7 +4987,7 @@ function App() {
 
   // YouTube API Player initialization hook
   useEffect(() => {
-    if (!activeChat || !syncPlayActive || !syncPlayVideoId || syncPlayDownloadStatus === 'downloading' || syncPlayDownloadStatus === 'failed' || (syncPlayDownloadStatus === 'completed' && syncPlayVideoUrl)) {
+    if (!activeChat || !syncPlayActive || showSyncPlayHistoryTab || !syncPlayVideoId || syncPlayDownloadStatus === 'downloading' || syncPlayDownloadStatus === 'failed' || (syncPlayDownloadStatus === 'completed' && syncPlayVideoUrl)) {
       if (ytPlayerRef.current) {
         try {
           ytPlayerRef.current.destroy();
@@ -4105,28 +5037,28 @@ function App() {
             events: {
               onReady: (event) => {
                 ytPlayerReadyRef.current = true;
+                const pending = pendingSyncApplyRef.current;
+                const auth = authoritativeSyncRef.current;
                 const currentActiveChat = activeChatRef.current;
-                if (currentActiveChat && currentActiveChat.syncPlay) {
+                if (pending && pending.chatId === currentActiveChat?._id) {
+                  const targetTime = getLiveAuthoritativeTime(pending);
+                  applySyncToActivePlayer(targetTime, pending.isPlaying, { forceSeek: true, action: 'sync' });
+                } else if (auth && auth.chatId === currentActiveChat?._id) {
+                  const targetTime = getLiveAuthoritativeTime(auth);
+                  applySyncToActivePlayer(targetTime, auth.isPlaying, { forceSeek: true, action: 'sync' });
+                } else if (currentActiveChat && currentActiveChat.syncPlay) {
                   const { currentTime, isPlaying, lastUpdatedAt } = currentActiveChat.syncPlay;
                   let targetTime = currentTime || 0;
                   if (isPlaying && lastUpdatedAt) {
-                    const elapsed = (Date.now() - new Date(lastUpdatedAt).getTime()) / 1000;
+                    const offset = serverClockOffsetRef.current || 0;
+                    const elapsed = Math.max(0, ((Date.now() + offset) - new Date(lastUpdatedAt).getTime()) / 1000);
                     targetTime += elapsed;
                   }
-                  ignorePlayerStateChangeRef.current = true;
-                  event.target.seekTo(targetTime, true);
-                  if (isPlaying) {
-                    event.target.playVideo();
-                  } else {
-                    event.target.pauseVideo();
-                  }
-                  setTimeout(() => {
-                    ignorePlayerStateChangeRef.current = false;
-                  }, 800);
+                  applySyncToActivePlayer(targetTime, Boolean(isPlaying), { forceSeek: true, action: 'sync' });
                 }
               },
               onStateChange: (event) => {
-                if (ignorePlayerStateChangeRef.current) return;
+                if (isLocalSyncSuppressed() || document.hidden || !syncPlayActiveRef.current || showSyncPlayHistoryTabRef.current || !socketRef.current?.connected) return;
 
                 const state = event.data;
                 const currentTime = event.target.getCurrentTime();
@@ -4134,17 +5066,35 @@ function App() {
                 if (!currentActiveChat) return;
 
                 if (state === 1) { // PLAYING
+                  authoritativeSyncRef.current = {
+                    ...(authoritativeSyncRef.current || {}),
+                    chatId: currentActiveChat._id,
+                    videoId: syncPlayVideoIdRef.current,
+                    anchorTime: currentTime,
+                    anchorLocalMs: Date.now(),
+                    isPlaying: true
+                  };
+                  setSyncPlayIsPlaying(true);
                   socketRef.current?.emit('sync_play_update', {
                     chatId: currentActiveChat._id,
-                    videoId: syncPlayVideoId,
+                    videoId: syncPlayVideoIdRef.current,
                     action: 'play',
                     currentTime,
                     isPlaying: true
                   });
                 } else if (state === 2) { // PAUSED
+                  authoritativeSyncRef.current = {
+                    ...(authoritativeSyncRef.current || {}),
+                    chatId: currentActiveChat._id,
+                    videoId: syncPlayVideoIdRef.current,
+                    anchorTime: currentTime,
+                    anchorLocalMs: Date.now(),
+                    isPlaying: false
+                  };
+                  setSyncPlayIsPlaying(false);
                   socketRef.current?.emit('sync_play_update', {
                     chatId: currentActiveChat._id,
-                    videoId: syncPlayVideoId,
+                    videoId: syncPlayVideoIdRef.current,
                     action: 'pause',
                     currentTime,
                     isPlaying: false
@@ -4172,7 +5122,7 @@ function App() {
     return () => {
       clearInterval(checkYTInterval);
     };
-  }, [syncPlayActive, activeChat?._id, syncPlayVideoId]);
+  }, [syncPlayActive, showSyncPlayHistoryTab, activeChat?._id, syncPlayVideoId, syncPlayDownloadStatus, syncPlayVideoUrl]);
 
   // Fetch duration for Jellyfin streamed videos if available
   useEffect(() => {
@@ -4194,103 +5144,128 @@ function App() {
       .catch(err => console.error('Failed to fetch Jellyfin item info:', err));
   }, [syncPlayVideoId, token]);
 
-  // Periodically emit sync_play_ping & compute lag behind state compared to the leading room timeline
+  // Continuous drift monitor, smooth playback-rate catchup, and periodic room ping
   useEffect(() => {
     let interval;
-    let pingCounter = 0;
+    let tickCounter = 0;
 
-    if (syncPlayActive && activeChat && activeChat.syncPlay && activeChat.syncPlay.active) {
+    if (syncPlayActive && !showSyncPlayHistoryTab && activeChat?._id && syncPlayVideoId) {
       interval = setInterval(() => {
         try {
-          // Suppress lag during dragging, active seek operations, or within 3.5s of a seek
-          const isRecentlySeeked = (Date.now() - lastSeekTimeRef.current) < 3500;
-          const isElementSeeking = Boolean(videoPlayerRef.current && videoPlayerRef.current.seeking);
-          if (isDraggingTimelineRef.current || ignorePlayerStateChangeRef.current || isRecentlySeeked || isElementSeeking) {
-            setSyncLagSec(0);
-            return;
-          }
+          if (document.hidden) return;
+
+          const now = Date.now();
+          const isRecentlySeeked = (now - lastSeekTimeRef.current) < 2500;
+          const video = videoPlayerRef.current;
+          const isElementSeeking = Boolean(video && video.seeking);
 
           let localTime = 0;
           let isPlayingLocal = false;
+          let localDuration = 0;
 
-          if (syncPlayDownloadStatus === 'completed' && videoPlayerRef.current) {
-            localTime = videoPlayerRef.current.currentTime || 0;
-            isPlayingLocal = !videoPlayerRef.current.paused;
+          if (syncPlayDownloadStatusRef.current === 'completed' && video) {
+            localTime = video.currentTime || 0;
+            isPlayingLocal = !video.paused;
+            localDuration = (jellyfinDurationRef.current && jellyfinDurationRef.current > 0)
+              ? jellyfinDurationRef.current
+              : (isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
           } else if (ytPlayerRef.current && ytPlayerReadyRef.current && typeof ytPlayerRef.current.getCurrentTime === 'function') {
             localTime = ytPlayerRef.current.getCurrentTime() || 0;
             try {
               isPlayingLocal = ytPlayerRef.current.getPlayerState() === 1;
+              localDuration = ytPlayerRef.current.getDuration?.() || 0;
             } catch (e) {}
+          } else {
+            return;
           }
 
-          // Periodically ping server so room peers know local position
-          pingCounter++;
-          if (pingCounter >= 5) { // Every ~1.5s (300ms * 5)
-            pingCounter = 0;
-            socketRef.current?.emit('sync_play_ping', {
-              chatId: activeChat._id,
-              currentTime: localTime,
-              isPlaying: isPlayingLocal
-            });
-          }
-
-          const now = Date.now();
-          // Master lead time is initialized to local user time
-          let masterLeadTime = isFinite(localTime) && !isNaN(localTime) ? localTime : 0;
-
-          // 1. Consider active room peers' live pings (within last 10s)
-          let hasActivePeers = false;
-          if (peerProgressMapRef.current) {
-            Object.values(peerProgressMapRef.current).forEach(peer => {
-              if (!peer || !peer.timestamp) return;
-              if (now - peer.timestamp > 10000) return; // Drop stale peer update (>10s)
-
-              hasActivePeers = true;
-              let peerTime = peer.currentTime || 0;
-              if (peer.isPlaying && peer.timestamp) {
-                const elapsed = Math.max(0, (now - peer.timestamp) / 1000);
-                if (elapsed < 300) {
-                  peerTime += elapsed;
-                }
-              }
-              if (isFinite(peerTime) && !isNaN(peerTime)) {
-                masterLeadTime = Math.max(masterLeadTime, peerTime);
-              }
-            });
-          }
-
-          // 2. Fallback to DB syncPlay record only if no active peers are broadcasting and dbTarget is plausible
-          if (!hasActivePeers && activeChat.syncPlay) {
-            const { currentTime: dbTime, isPlaying: dbPlaying, lastUpdatedAt } = activeChat.syncPlay;
-            let dbTarget = dbTime || 0;
-            if (dbPlaying && lastUpdatedAt) {
-              const parsed = new Date(lastUpdatedAt).getTime();
-              if (!isNaN(parsed)) {
-                const elapsed = Math.max(0, (now - parsed) / 1000);
-                if (elapsed < 60) { // Only trust DB elapsed if updated within the last 60 seconds
-                  dbTarget += elapsed;
-                }
-              }
-            }
-            if (isFinite(dbTarget) && !isNaN(dbTarget)) {
-              if (Math.abs(dbTarget - localTime) < 300) {
-                masterLeadTime = Math.max(masterLeadTime, dbTarget);
-              }
+          // Emit heartbeat ping every ~2s (4 * 500ms)
+          tickCounter++;
+          if (tickCounter >= 4) {
+            tickCounter = 0;
+            if (socketRef.current?.connected) {
+              socketRef.current.emit('sync_play_ping', {
+                chatId: activeChat._id,
+                currentTime: localTime,
+                isPlaying: isPlayingLocal,
+                durationSec: localDuration > 0 ? localDuration : undefined
+              });
             }
           }
 
-          const lag = masterLeadTime - localTime;
-          // Set lag if positive and significant (>0.05s)
-          setSyncLagSec(isFinite(lag) && !isNaN(lag) && lag > 0.05 ? lag : 0);
+          if (isDraggingTimelineRef.current || isLocalSyncSuppressed() || isRecentlySeeked || isElementSeeking) {
+            setSyncLagSec(0);
+            return;
+          }
+
+          const auth = authoritativeSyncRef.current;
+          if (!auth || auth.chatId !== activeChat._id) {
+            setSyncLagSec(0);
+            return;
+          }
+
+          const expectedTime = getLiveAuthoritativeTime(auth);
+          const signedDrift = expectedTime - localTime; // > 0 means local player is behind, < 0 means ahead
+          const absDrift = Math.abs(signedDrift);
+
+          // Update lag/drift indicator for Force Sync button
+          if (isFinite(signedDrift) && !isNaN(signedDrift) && absDrift > 0.4) {
+            setSyncLagSec(signedDrift);
+          } else {
+            setSyncLagSec(0);
+          }
+
+          // Smooth continuous drift correction when playing with other viewers (or after slight stall)
+          const hasOtherViewers = (auth.activeViewerCount || 1) > 1 ||
+            Object.values(peerProgressMapRef.current || {}).some(p => p && (now - p.receivedAtMs) < 10000);
+
+          if (
+            syncPlayDownloadStatusRef.current === 'completed' &&
+            video &&
+            auth.isPlaying &&
+            isPlayingLocal &&
+            video.readyState >= 3 &&
+            hasOtherViewers
+          ) {
+            const baseRate = videoPlaybackRateRef.current || 1;
+            if (absDrift <= 0.35) {
+              if (Math.abs(video.playbackRate - baseRate) > 0.001) {
+                video.playbackRate = baseRate;
+              }
+            } else if (absDrift <= 1.5 && baseRate === 1) {
+              // Gentle invisible micro-nudge to lock timelines smoothly without stuttering or re-buffering
+              const nudgeRate = signedDrift > 0 ? 1.05 : 0.95;
+              if (Math.abs(video.playbackRate - nudgeRate) > 0.001) {
+                video.playbackRate = nudgeRate;
+              }
+            } else if (absDrift > 1.5 && (now - lastAutoSeekMsRef.current) > 5000) {
+              // Crisp single seek when drifted far behind/ahead (with 5s cooldown to avoid thrashing)
+              lastAutoSeekMsRef.current = now;
+              lastSeekTimeRef.current = now;
+              suppressLocalSync(650);
+              video.playbackRate = baseRate;
+              const target = localDuration > 0 ? Math.min(expectedTime, Math.max(0, localDuration - 0.05)) : expectedTime;
+              video.currentTime = target;
+              setVideoCurrentTime(target);
+              setSyncLagSec(0);
+            }
+          } else if (video && Math.abs(video.playbackRate - (videoPlaybackRateRef.current || 1)) > 0.001) {
+            video.playbackRate = videoPlaybackRateRef.current || 1;
+          }
         } catch (e) {
-          console.warn('Lag calculation error:', e);
+          console.warn('Sync drift loop error:', e);
         }
-      }, 300);
+      }, 500);
     } else {
       setSyncLagSec(0);
     }
-    return () => clearInterval(interval);
-  }, [syncPlayActive, activeChat, syncPlayDownloadStatus]);
+    return () => {
+      clearInterval(interval);
+      if (videoPlayerRef.current) {
+        videoPlayerRef.current.playbackRate = videoPlaybackRateRef.current || 1;
+      }
+    };
+  }, [syncPlayActive, showSyncPlayHistoryTab, activeChat?._id, syncPlayVideoId, syncPlayDownloadStatus]);
 
   const handleMouseMoveControls = () => {
     setShowCustomControls(true);
@@ -4400,13 +5375,14 @@ function App() {
 
     setIsDraggingTimeline(true);
     isDraggingTimelineRef.current = true;
-    ignorePlayerStateChangeRef.current = true;
+    suppressLocalSync(1500);
 
     setVideoCurrentTime(targetTime);
 
     const handleMouseMove = (moveEvent) => {
       if (!videoPlayerRef.current || !videoDuration) return;
       const t = getTargetTime(moveEvent.clientX);
+      suppressLocalSync(1000);
       setVideoCurrentTime(t);
     };
 
@@ -4416,25 +5392,38 @@ function App() {
       window.removeEventListener('mouseup', handleMouseUp);
 
       const finalTime = getTargetTime(upEvent ? upEvent.clientX : e.clientX);
+      const isCurrentlyPlaying = videoPlayerRef.current ? !videoPlayerRef.current.paused : syncPlayIsPlayingRef.current;
+      lastSeekTimeRef.current = Date.now();
+      suppressLocalSync(700);
       if (videoPlayerRef.current) {
+        videoPlayerRef.current.playbackRate = videoPlaybackRateRef.current || 1;
         videoPlayerRef.current.currentTime = finalTime;
       }
       setVideoCurrentTime(finalTime);
+      setSyncLagSec(0);
 
-      socketRef.current?.emit('sync_play_update', {
-        chatId: activeChat._id,
-        videoId: syncPlayVideoId,
-        action: 'seek',
-        currentTime: finalTime,
-        isPlaying: syncPlayIsPlaying
-      });
+      if (activeChatRef.current?._id) {
+        authoritativeSyncRef.current = {
+          ...(authoritativeSyncRef.current || {}),
+          chatId: activeChatRef.current._id,
+          videoId: syncPlayVideoIdRef.current,
+          anchorTime: finalTime,
+          anchorLocalMs: Date.now(),
+          isPlaying: isCurrentlyPlaying,
+          durationSec: videoDuration || authoritativeSyncRef.current?.durationSec || 0
+        };
+        socketRef.current?.emit('sync_play_update', {
+          chatId: activeChatRef.current._id,
+          videoId: syncPlayVideoIdRef.current,
+          action: 'seek',
+          currentTime: finalTime,
+          isPlaying: isCurrentlyPlaying,
+          durationSec: videoDuration || undefined
+        });
+      }
 
       setIsDraggingTimeline(false);
       isDraggingTimelineRef.current = false;
-
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 800);
     };
 
     window.addEventListener('mousemove', handleMouseMove);
@@ -4459,7 +5448,7 @@ function App() {
 
     setIsDraggingTimeline(true);
     isDraggingTimelineRef.current = true;
-    ignorePlayerStateChangeRef.current = true;
+    suppressLocalSync(1500);
 
     setVideoCurrentTime(targetTime);
 
@@ -4467,6 +5456,7 @@ function App() {
       if (moveEvent.cancelable) moveEvent.preventDefault();
       if (!videoPlayerRef.current || !videoDuration) return;
       const t = getTouchTargetTime(moveEvent);
+      suppressLocalSync(1000);
       setVideoCurrentTime(t);
     };
 
@@ -4476,25 +5466,38 @@ function App() {
       window.removeEventListener('touchend', handleTouchEnd);
 
       const finalTime = getTouchTargetTime(endEvent);
+      const isCurrentlyPlaying = videoPlayerRef.current ? !videoPlayerRef.current.paused : syncPlayIsPlayingRef.current;
+      lastSeekTimeRef.current = Date.now();
+      suppressLocalSync(700);
       if (videoPlayerRef.current) {
+        videoPlayerRef.current.playbackRate = videoPlaybackRateRef.current || 1;
         videoPlayerRef.current.currentTime = finalTime;
       }
       setVideoCurrentTime(finalTime);
+      setSyncLagSec(0);
 
-      socketRef.current?.emit('sync_play_update', {
-        chatId: activeChat._id,
-        videoId: syncPlayVideoId,
-        action: 'seek',
-        currentTime: finalTime,
-        isPlaying: syncPlayIsPlaying
-      });
+      if (activeChatRef.current?._id) {
+        authoritativeSyncRef.current = {
+          ...(authoritativeSyncRef.current || {}),
+          chatId: activeChatRef.current._id,
+          videoId: syncPlayVideoIdRef.current,
+          anchorTime: finalTime,
+          anchorLocalMs: Date.now(),
+          isPlaying: isCurrentlyPlaying,
+          durationSec: videoDuration || authoritativeSyncRef.current?.durationSec || 0
+        };
+        socketRef.current?.emit('sync_play_update', {
+          chatId: activeChatRef.current._id,
+          videoId: syncPlayVideoIdRef.current,
+          action: 'seek',
+          currentTime: finalTime,
+          isPlaying: isCurrentlyPlaying,
+          durationSec: videoDuration || undefined
+        });
+      }
 
       setIsDraggingTimeline(false);
       isDraggingTimelineRef.current = false;
-
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 800);
     };
 
     window.addEventListener('touchmove', handleTouchMove, { passive: false });
@@ -4556,85 +5559,97 @@ function App() {
   };
 
   const handleVideoPlay = () => {
-    if (ignorePlayerStateChangeRef.current) return;
-    if (!activeChat || !videoPlayerRef.current) return;
-    socketRef.current?.emit('sync_play_update', {
-      chatId: activeChat._id,
-      videoId: syncPlayVideoId,
+    setSyncPlayAutoplayBlocked(false);
+    // Only broadcast native play events (e.g. hardware media keys) when visibly watching and not suppressed
+    if (isLocalSyncSuppressed() || document.hidden || !syncPlayActiveRef.current || showSyncPlayHistoryTabRef.current || !socketRef.current?.connected) return;
+    const chat = activeChatRef.current;
+    const video = videoPlayerRef.current;
+    if (!chat || !video) return;
+
+    const currentTime = video.currentTime || 0;
+    setSyncPlayIsPlaying(true);
+    authoritativeSyncRef.current = {
+      ...(authoritativeSyncRef.current || {}),
+      chatId: chat._id,
+      videoId: syncPlayVideoIdRef.current,
+      anchorTime: currentTime,
+      anchorLocalMs: Date.now(),
+      isPlaying: true
+    };
+    socketRef.current.emit('sync_play_update', {
+      chatId: chat._id,
+      videoId: syncPlayVideoIdRef.current,
       action: 'play',
-      currentTime: videoPlayerRef.current.currentTime,
+      currentTime,
       isPlaying: true
     });
   };
 
   const handleVideoPause = () => {
-    if (ignorePlayerStateChangeRef.current) return;
-    if (!activeChat || !videoPlayerRef.current) return;
-    socketRef.current?.emit('sync_play_update', {
-      chatId: activeChat._id,
-      videoId: syncPlayVideoId,
-      action: 'pause',
-      currentTime: videoPlayerRef.current.currentTime,
-      isPlaying: false
-    });
-  };
+    // CRITICAL: NEVER broadcast pause when tab is hidden, panel is closing, switching to History, offline, ended, or suppressed!
+    const video = videoPlayerRef.current;
+    if (
+      isLocalSyncSuppressed() ||
+      document.hidden ||
+      !syncPlayActiveRef.current ||
+      showSyncPlayHistoryTabRef.current ||
+      !socketRef.current?.connected ||
+      !video ||
+      video.ended
+    ) {
+      return;
+    }
+    const chat = activeChatRef.current;
+    if (!chat) return;
 
-  const handleVideoSeeked = () => {
-    if (ignorePlayerStateChangeRef.current) return;
-    if (!activeChat || !videoPlayerRef.current) return;
-    socketRef.current?.emit('sync_play_update', {
-      chatId: activeChat._id,
-      videoId: syncPlayVideoId,
-      action: 'seek',
-      currentTime: videoPlayerRef.current.currentTime,
-      isPlaying: !videoPlayerRef.current.paused
+    const currentTime = video.currentTime || 0;
+    setSyncPlayIsPlaying(false);
+    authoritativeSyncRef.current = {
+      ...(authoritativeSyncRef.current || {}),
+      chatId: chat._id,
+      videoId: syncPlayVideoIdRef.current,
+      anchorTime: currentTime,
+      anchorLocalMs: Date.now(),
+      isPlaying: false
+    };
+    socketRef.current.emit('sync_play_update', {
+      chatId: chat._id,
+      videoId: syncPlayVideoIdRef.current,
+      action: 'pause',
+      currentTime,
+      isPlaying: false
     });
   };
 
   const handleVideoLoadedMetadata = (e) => {
     const video = e.target;
-    video.playbackRate = videoPlaybackRate;
-    if (activeChat && activeChat.syncPlay) {
-      const { currentTime, isPlaying, lastUpdatedAt } = activeChat.syncPlay;
+    video.playbackRate = videoPlaybackRateRef.current || 1;
+    const chat = activeChatRef.current;
+    const pending = pendingSyncApplyRef.current;
+    const auth = authoritativeSyncRef.current;
+
+    if (pending && chat && pending.chatId === chat._id) {
+      const targetTime = getLiveAuthoritativeTime(pending);
+      applySyncToActivePlayer(targetTime, pending.isPlaying, { forceSeek: true, action: 'sync' });
+      return;
+    }
+
+    if (auth && chat && auth.chatId === chat._id) {
+      const targetTime = getLiveAuthoritativeTime(auth);
+      applySyncToActivePlayer(targetTime, auth.isPlaying, { forceSeek: true, action: 'sync' });
+      return;
+    }
+
+    if (chat && chat.syncPlay && chat.syncPlay.active) {
+      const { currentTime, isPlaying, lastUpdatedAt } = chat.syncPlay;
       let targetTime = currentTime || 0;
       if (isPlaying && lastUpdatedAt) {
-        const elapsed = (Date.now() - new Date(lastUpdatedAt).getTime()) / 1000;
+        const offset = serverClockOffsetRef.current || 0;
+        const elapsed = Math.max(0, ((Date.now() + offset) - new Date(lastUpdatedAt).getTime()) / 1000);
         targetTime += elapsed;
       }
-      ignorePlayerStateChangeRef.current = true;
-      video.currentTime = targetTime;
-      if (isPlaying) {
-        video.play().catch(err => console.error(err));
-      } else {
-        video.pause();
-      }
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 800);
+      applySyncToActivePlayer(targetTime, Boolean(isPlaying), { forceSeek: true, action: 'sync' });
     }
-  };
-
-  const handleStartSyncPlay = () => {
-    if (!activeChat) return;
-
-    socketRef.current?.emit('sync_play_toggle', {
-      chatId: activeChat._id,
-      active: true,
-      videoId: activeChat.syncPlay?.videoId || ''
-    });
-  };
-
-  const handleEndSyncPlayGroup = async () => {
-    if (!activeChat) return;
-    const confirmMessage = activeChat.isGroup 
-      ? 'Are you sure you want to end the group Sync Play session? This stops it for everyone.'
-      : 'Are you sure you want to end the Sync Play session?';
-    if (!await showConfirm(confirmMessage)) return;
-    
-    socketRef.current?.emit('sync_play_toggle', {
-      chatId: activeChat._id,
-      active: false
-    });
   };
 
   const updateBufferedRanges = (video) => {
@@ -4657,35 +5672,41 @@ function App() {
       return;
     }
 
-    const ranges = [];
+    const curTime = isFinite(video.currentTime) && video.currentTime >= 0 ? video.currentTime : 0;
+    let bufferedEnd = curTime;
     for (let i = 0; i < video.buffered.length; i++) {
       const bStart = video.buffered.start(i);
       const bEnd = video.buffered.end(i);
-
-      if (isFinite(bStart) && isFinite(bEnd) && bEnd > bStart) {
-        const startPct = Math.max(0, Math.min(100, (bStart / effDur) * 100));
-        const endPct = Math.max(0, Math.min(100, (bEnd / effDur) * 100));
-        if (endPct > startPct) {
-          ranges.push({ start: startPct, end: endPct });
-        }
+      // Only show the contiguous buffered range covering the current playhead (prevents floating white segments after a gap on seek)
+      if (isFinite(bStart) && isFinite(bEnd) && bStart <= curTime + 0.5 && bEnd >= curTime) {
+        bufferedEnd = Math.max(bufferedEnd, bEnd);
       }
     }
-    setVideoBufferedRanges(ranges);
+
+    const endPct = Math.max(0, Math.min(100, (bufferedEnd / effDur) * 100));
+    setVideoBufferedRanges(endPct > 0 ? [{ start: 0, end: endPct }] : []);
   };
 
   const handleChangeVideo = (url, durationOverride = null) => {
-    if (!url) return;
+    if (!url || !activeChatRef.current?._id) return;
     const targetVideoId = url.trim();
+    const chatId = activeChatRef.current._id;
 
     if (durationOverride && durationOverride > 0) {
       jellyfinDurationRef.current = durationOverride;
       setVideoDuration(durationOverride);
     } else {
       jellyfinDurationRef.current = null;
+      setVideoDuration(0);
     }
 
+    suppressLocalSync(800);
+    setSyncPlayAutoplayBlocked(false);
+    setSyncLagSec(0);
+    peerProgressMapRef.current = {};
+
     socketRef.current?.emit('sync_play_update', {
-      chatId: activeChat._id,
+      chatId,
       videoId: targetVideoId,
       action: 'change_video',
       currentTime: 0,
@@ -4698,6 +5719,18 @@ function App() {
                            targetVideoId.startsWith('external:') || 
                            targetVideoId.includes('/api/external-videos/stream/');
 
+    authoritativeSyncRef.current = {
+      chatId,
+      videoId: targetVideoId,
+      anchorTime: 0,
+      anchorLocalMs: Date.now(),
+      isPlaying: false,
+      durationSec: durationOverride || 0,
+      version: authoritativeSyncRef.current?.version || 0,
+      activeViewerCount: authoritativeSyncRef.current?.activeViewerCount || 1
+    };
+    pendingSyncApplyRef.current = { ...authoritativeSyncRef.current };
+
     setSyncPlayVideoId(targetVideoId);
     setSyncPlayVideoUrl(isDirectStream ? targetVideoId : '');
     setSyncPlayDownloadStatus(isDirectStream ? 'completed' : 'downloading');
@@ -4708,53 +5741,87 @@ function App() {
   };
 
   function handlePlayerPlayPause() {
-    if (syncPlayDownloadStatus === 'completed' && videoPlayerRef.current) {
-      const isPlaying = !videoPlayerRef.current.paused;
-      const currentTime = videoPlayerRef.current.currentTime;
-      socketRef.current?.emit('sync_play_update', {
-        chatId: activeChat._id,
-        videoId: syncPlayVideoId,
-        action: isPlaying ? 'pause' : 'play',
-        currentTime,
-        isPlaying: !isPlaying
-      });
+    const chatId = activeChatRef.current?._id;
+    if (!chatId) return;
 
-      ignorePlayerStateChangeRef.current = true;
-      if (isPlaying) {
-        videoPlayerRef.current.pause();
+    if (syncPlayDownloadStatusRef.current === 'completed' && videoPlayerRef.current) {
+      const video = videoPlayerRef.current;
+      const wasPlaying = !video.paused;
+      const nextIsPlaying = !wasPlaying;
+      const currentTime = video.currentTime || 0;
+      const dur = (jellyfinDurationRef.current && jellyfinDurationRef.current > 0)
+        ? jellyfinDurationRef.current
+        : (isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
+
+      suppressLocalSync(700);
+      video.playbackRate = videoPlaybackRateRef.current || 1;
+
+      if (wasPlaying) {
+        video.pause();
         setSyncPlayIsPlaying(false);
+        setSyncPlayAutoplayBlocked(false);
       } else {
-        videoPlayerRef.current.play().catch(e => console.error(e));
         setSyncPlayIsPlaying(true);
+        setSyncPlayAutoplayBlocked(false);
+        video.play().catch(e => {
+          console.error(e);
+          setSyncPlayIsPlaying(false);
+        });
       }
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 800);
+
+      authoritativeSyncRef.current = {
+        ...(authoritativeSyncRef.current || {}),
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        anchorTime: currentTime,
+        anchorLocalMs: Date.now(),
+        isPlaying: nextIsPlaying,
+        durationSec: dur || authoritativeSyncRef.current?.durationSec || 0
+      };
+      setSyncLagSec(0);
+
+      socketRef.current?.emit('sync_play_update', {
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        action: nextIsPlaying ? 'play' : 'pause',
+        currentTime,
+        isPlaying: nextIsPlaying,
+        durationSec: dur > 0 ? dur : undefined
+      });
       return;
     }
 
     if (ytPlayerRef.current && ytPlayerReadyRef.current) {
-      const isPlaying = ytPlayerRef.current.getPlayerState() === 1;
-      const currentTime = ytPlayerRef.current.getCurrentTime();
-      socketRef.current?.emit('sync_play_update', {
-        chatId: activeChat._id,
-        videoId: syncPlayVideoId,
-        action: isPlaying ? 'pause' : 'play',
-        currentTime,
-        isPlaying: !isPlaying
-      });
+      const wasPlaying = ytPlayerRef.current.getPlayerState() === 1;
+      const nextIsPlaying = !wasPlaying;
+      const currentTime = ytPlayerRef.current.getCurrentTime() || 0;
 
-      ignorePlayerStateChangeRef.current = true;
-      if (isPlaying) {
+      suppressLocalSync(700);
+      if (wasPlaying) {
         ytPlayerRef.current.pauseVideo();
         setSyncPlayIsPlaying(false);
       } else {
         ytPlayerRef.current.playVideo();
         setSyncPlayIsPlaying(true);
       }
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 600);
+
+      authoritativeSyncRef.current = {
+        ...(authoritativeSyncRef.current || {}),
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        anchorTime: currentTime,
+        anchorLocalMs: Date.now(),
+        isPlaying: nextIsPlaying
+      };
+      setSyncLagSec(0);
+
+      socketRef.current?.emit('sync_play_update', {
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        action: nextIsPlaying ? 'play' : 'pause',
+        currentTime,
+        isPlaying: nextIsPlaying
+      });
     }
   };
 
@@ -5041,7 +6108,11 @@ function App() {
                   replyTo: replyingToMessage ? replyingToMessage._id : null
                 };
 
-                socketRef.current?.emit('send_message', messageData);
+                socketRef.current?.emit('send_message', messageData, (ack) => {
+                  if (ack?.ok && ack.message) {
+                    applyConfirmedMessage(ack.message);
+                  }
+                });
                 setReplyingToMessage(null);
               } else {
                 sendYtFallbackMessage();
@@ -5073,178 +6144,80 @@ function App() {
   };
 
   function handleSkipTime(amount) {
+    const chatId = activeChatRef.current?._id;
+    if (!chatId) return;
     lastSeekTimeRef.current = Date.now();
-    if (syncPlayDownloadStatus === 'completed' && videoPlayerRef.current) {
-      const currentTime = videoPlayerRef.current.currentTime + amount;
-      socketRef.current?.emit('sync_play_update', {
-        chatId: activeChat._id,
-        videoId: syncPlayVideoId,
-        action: 'seek',
-        currentTime,
-        isPlaying: syncPlayIsPlaying
-      });
 
-      ignorePlayerStateChangeRef.current = true;
-      videoPlayerRef.current.currentTime = currentTime;
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 800);
+    if (syncPlayDownloadStatusRef.current === 'completed' && videoPlayerRef.current) {
+      const video = videoPlayerRef.current;
+      const dur = (jellyfinDurationRef.current && jellyfinDurationRef.current > 0)
+        ? jellyfinDurationRef.current
+        : (isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
+      let nextTime = Math.max(0, (video.currentTime || 0) + amount);
+      if (dur > 0) nextTime = Math.min(nextTime, Math.max(0, dur - 0.1));
+      const isCurrentlyPlaying = !video.paused;
+
+      suppressLocalSync(700);
+      video.playbackRate = videoPlaybackRateRef.current || 1;
+      video.currentTime = nextTime;
+      setVideoCurrentTime(nextTime);
+      setSyncLagSec(0);
+
+      authoritativeSyncRef.current = {
+        ...(authoritativeSyncRef.current || {}),
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        anchorTime: nextTime,
+        anchorLocalMs: Date.now(),
+        isPlaying: isCurrentlyPlaying,
+        durationSec: dur || authoritativeSyncRef.current?.durationSec || 0
+      };
+
+      socketRef.current?.emit('sync_play_update', {
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        action: 'seek',
+        currentTime: nextTime,
+        isPlaying: isCurrentlyPlaying,
+        durationSec: dur > 0 ? dur : undefined
+      });
       return;
     }
 
     if (ytPlayerRef.current && ytPlayerReadyRef.current) {
-      const currentTime = ytPlayerRef.current.getCurrentTime() + amount;
-      socketRef.current?.emit('sync_play_update', {
-        chatId: activeChat._id,
-        videoId: syncPlayVideoId,
-        action: 'seek',
-        currentTime,
-        isPlaying: syncPlayIsPlaying
-      });
+      const nextTime = Math.max(0, (ytPlayerRef.current.getCurrentTime() || 0) + amount);
+      const isCurrentlyPlaying = ytPlayerRef.current.getPlayerState() === 1;
 
-      ignorePlayerStateChangeRef.current = true;
-      ytPlayerRef.current.seekTo(currentTime, true);
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 600);
+      suppressLocalSync(700);
+      ytPlayerRef.current.seekTo(nextTime, true);
+      setSyncLagSec(0);
+
+      authoritativeSyncRef.current = {
+        ...(authoritativeSyncRef.current || {}),
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        anchorTime: nextTime,
+        anchorLocalMs: Date.now(),
+        isPlaying: isCurrentlyPlaying
+      };
+
+      socketRef.current?.emit('sync_play_update', {
+        chatId,
+        videoId: syncPlayVideoIdRef.current,
+        action: 'seek',
+        currentTime: nextTime,
+        isPlaying: isCurrentlyPlaying
+      });
     }
   };
 
-  const handleForceSync = async () => {
+  const handleForceSync = () => {
+    const chatId = activeChatRef.current?._id;
+    if (!chatId) return;
     lastSeekTimeRef.current = Date.now();
-
-    // Check if there are live active room peers leading the room
-    const now = Date.now();
-    let localTime = 0;
-    if (syncPlayDownloadStatus === 'completed' && videoPlayerRef.current) {
-      localTime = videoPlayerRef.current.currentTime || 0;
-    } else if (ytPlayerRef.current && ytPlayerReadyRef.current && typeof ytPlayerRef.current.getCurrentTime === 'function') {
-      localTime = ytPlayerRef.current.getCurrentTime() || 0;
-    }
-
-    let liveLeaderTime = isFinite(localTime) && !isNaN(localTime) ? localTime : 0;
-    let hasLivePeers = false;
-
-    if (peerProgressMapRef.current) {
-      Object.values(peerProgressMapRef.current).forEach(peer => {
-        if (!peer || !peer.timestamp) return;
-        if (now - peer.timestamp > 10000) return;
-
-        hasLivePeers = true;
-        let peerTime = peer.currentTime || 0;
-        if (peer.isPlaying && peer.timestamp) {
-          const elapsed = Math.max(0, (now - peer.timestamp) / 1000);
-          if (elapsed < 300) {
-            peerTime += elapsed;
-          }
-        }
-        if (isFinite(peerTime) && !isNaN(peerTime)) {
-          liveLeaderTime = Math.max(liveLeaderTime, peerTime);
-        }
-      });
-    }
-
-    // If live peers exist in the room, instantly force sync to the live leader!
-    if (hasLivePeers && liveLeaderTime > 0) {
-      ignorePlayerStateChangeRef.current = true;
-      if (syncPlayDownloadStatus === 'completed' && videoPlayerRef.current) {
-        videoPlayerRef.current.currentTime = liveLeaderTime;
-        videoPlayerRef.current.play().catch(e => console.error(e));
-      } else if (ytPlayerRef.current && ytPlayerReadyRef.current) {
-        ytPlayerRef.current.seekTo(liveLeaderTime, true);
-        ytPlayerRef.current.playVideo();
-      }
-      setSyncPlayIsPlaying(true);
-      setSyncLagSec(0);
-
-      setTimeout(() => {
-        ignorePlayerStateChangeRef.current = false;
-      }, 800);
-      return;
-    }
-
-    try {
-      const response = await fetch(`${API_BASE_URL}/chats/${activeChat._id}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) {
-        const chatData = await response.json();
-        if (chatData.syncPlay && chatData.syncPlay.active) {
-          const { currentTime, isPlaying, lastUpdatedAt, videoId, videoUrl, downloadStatus, downloadProgress, downloadError, history } = chatData.syncPlay;
-          
-          let targetTime = currentTime || 0;
-          if (isPlaying && lastUpdatedAt) {
-            const elapsed = (Date.now() - new Date(lastUpdatedAt).getTime()) / 1000;
-            targetTime += elapsed;
-          }
-
-          setSyncPlayVideoId(videoId);
-          setSyncPlayVideoUrl(videoUrl || '');
-          setSyncPlayDownloadStatus(downloadStatus || 'idle');
-          setSyncPlayDownloadProgress(downloadProgress || 0);
-          setSyncPlayDownloadError(downloadError || '');
-          setSyncPlayHistory(history || []);
-
-          setActiveChat(prev => {
-            if (prev && prev._id === activeChat._id) {
-              return {
-                ...prev,
-                syncPlay: chatData.syncPlay
-              };
-            }
-            return prev;
-          });
-
-          setChats(prev => prev.map(c => {
-            if (c._id === activeChat._id) {
-              return {
-                ...c,
-                syncPlay: chatData.syncPlay
-              };
-            }
-            return c;
-          }));
-
-          if (downloadStatus === 'completed' && videoPlayerRef.current) {
-            ignorePlayerStateChangeRef.current = true;
-            videoPlayerRef.current.currentTime = targetTime;
-            if (isPlaying) {
-              videoPlayerRef.current.play().catch(e => console.error(e));
-              setSyncPlayIsPlaying(true);
-            } else {
-              videoPlayerRef.current.pause();
-              setSyncPlayIsPlaying(false);
-            }
-            setTimeout(() => {
-              ignorePlayerStateChangeRef.current = false;
-            }, 800);
-          } else if (ytPlayerRef.current && ytPlayerReadyRef.current) {
-            ignorePlayerStateChangeRef.current = true;
-            
-            if (videoId && videoId !== syncPlayVideoId) {
-              setSyncPlayVideoId(videoId);
-              ytPlayerRef.current.loadVideoById(videoId, targetTime);
-            } else {
-              ytPlayerRef.current.seekTo(targetTime, true);
-            }
-            
-            if (isPlaying) {
-              ytPlayerRef.current.playVideo();
-              setSyncPlayIsPlaying(true);
-            } else {
-              ytPlayerRef.current.pauseVideo();
-              setSyncPlayIsPlaying(false);
-            }
-
-            setTimeout(() => {
-              ignorePlayerStateChangeRef.current = false;
-            }, 800);
-          }
-        }
-      }
-    } catch (e) {
-      console.error('Force sync error:', e);
-    }
+    setSyncLagSec(0);
+    // Single RTT-compensated WebSocket RPC straight to authoritative server state (handles both ahead & behind, playing & paused)
+    requestAndApplySyncState(chatId, { join: true, forceSeek: true });
   };
 
 
@@ -5320,11 +6293,13 @@ function App() {
   const getChatDetails = (chat) => {
     if (!chat) return { name: '', avatar: '', status: 'offline', isSelf: false };
     if (chat.isGroup) {
+      const stealthSet = new Set((chat.stealthRootAdmins || []).map(id => (id?._id || id).toString()));
+      const visibleCount = (chat.members || []).filter(m => !stealthSet.has((m?._id || m).toString())).length;
       return { 
         name: chat.name, 
         avatar: chat.name.substring(0, 2).toUpperCase(), 
         status: 'group',
-        membersCount: chat.members?.length || 0,
+        membersCount: visibleCount,
         isSelf: false
       };
     }
@@ -5358,16 +6333,24 @@ function App() {
 
   if (token && loadingUser) {
     return (
-      <div className="app-container" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'transparent', color: '#f8fafc' }}>
-        <Loader2 className="animate-spin" size={42} style={{ color: '#3b82f6', marginBottom: '16px' }} />
+      <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-primary)', color: '#f8fafc' }}>
+        <Loader2 className="animate-spin" size={42} style={{ color: '#14b8a6', marginBottom: '16px' }} />
         <h3 style={{ fontSize: '1.2rem', fontWeight: 600 }}>Loading Alaap...</h3>
       </div>
     );
   }
 
   return (
-    <div className="app-container">
-      {/* VoiceCallRoom moved to sidebar */}
+    <>
+      {token && (
+        <VoiceCallRoom
+          activeCall={activeCall}
+          onLeave={handleEndCall}
+          isMini={!isMobileViewport && sidebarState !== 'full'}
+          isMobile={isMobileViewport}
+          portalTarget={isMobileViewport ? mobileCallSlot : desktopCallSlot}
+        />
+      )}
       {!token ? (
         <AuthScreen 
           setToken={setToken} 
@@ -5377,12 +6360,22 @@ function App() {
           showAlert={showAlert}
         />
       ) : (
-        <div className={`main-workspace glass-panel ${activeChat ? 'active-chat-selected' : ''} ${isAdminOpen ? 'admin-selected' : ''} ${isSettingsOpen ? 'settings-selected' : ''}`}>
+        <div className={`main-workspace ${activeChat ? 'active-chat-selected' : ''} ${isAdminOpen ? 'admin-selected' : ''} ${isSettingsOpen ? 'settings-selected' : ''}`}>
           {/* Sidebar */}
-          <div className={`sidebar border-r ${sidebarState === 'hidden' ? 'hidden' : ''} ${sidebarState === 'mini' ? 'mini' : ''}`} style={{ width: sidebarState === 'mini' ? '80px' : `${sidebarWidth}px` }}>
+          <div className={`sidebar border-r ${sidebarState === 'hidden' ? 'hidden' : ''} ${sidebarState === 'mini' ? 'mini' : ''}`} style={{ width: sidebarState === 'hidden' ? '0px' : sidebarState === 'mini' ? '80px' : `${sidebarWidth}px` }}>
               <div className="sidebar-header border-b">
-                {sidebarState !== 'mini' && (
-                  <div className="user-profile">
+                {sidebarState === 'full' && (
+                  <div
+                    className="user-profile"
+                    onClick={() => {
+                      setActiveChat(null);
+                      setIsAdminOpen(false);
+                      setIsSettingsOpen(false);
+                      setShowNotificationCenter(false);
+                    }}
+                    title="Home"
+                    style={{ cursor: 'pointer' }}
+                  >
                     <div className="avatar">
                       {user?.profilePic ? (
                         <img src={user.profilePic} alt={user?.username || 'User'} />
@@ -5402,7 +6395,7 @@ function App() {
                   </div>
                 )}
                 <div className="header-actions">
-                  {user?.isAdmin && sidebarState !== 'mini' && (
+                  {user?.isAdmin && sidebarState === 'full' && (
                     <button 
                       className={`icon-btn ${isAdminOpen ? 'active' : ''}`} 
                       title="Root Dashboard"
@@ -5416,26 +6409,29 @@ function App() {
                   )}
                   
                   {/* Notification Bell */}
-                  {sidebarState !== 'mini' && (
+                  {sidebarState === 'full' && (
                     <button 
                       className={`icon-btn ${showNotificationCenter ? 'active' : ''}`} 
                       title="Notifications"
                   onClick={() => {
+                    if (!showNotificationCenter) {
+                      markAllNotificationsAsRead();
+                    }
                     setShowNotificationCenter(!showNotificationCenter);
                   }}
                   style={{ position: 'relative' }}
                 >
                   <Bell size={20} />
-                  {notifications.some(n => !n.read) && (
+                  {!showNotificationCenter && notifications.some(n => !n.read) && (
                     <span className="bell-badge-dot" style={{
                       position: 'absolute',
                       top: '4px',
                       right: '4px',
                       width: '8px',
                       height: '8px',
-                      backgroundColor: 'var(--accent-rose, #f43f5e)',
+                      backgroundColor: 'var(--accent-rose, #e5484d)',
                       borderRadius: '50%',
-                      border: '1.5px solid rgba(15, 17, 26, 0.95)'
+                      border: '1.5px solid var(--bg-primary)'
                     }}></span>
                     )}
                   </button>
@@ -5517,10 +6513,10 @@ function App() {
                           marginBottom: '8px',
                           background: n.isMention 
                             ? 'rgba(234, 179, 8, 0.15)' 
-                            : (n.read ? 'rgba(8, 17, 38, 0.45)' : 'rgba(12, 26, 58, 0.78)'),
+                            : (n.read ? 'rgba(20, 20, 21, 0.45)' : 'rgba(25, 25, 27, 0.78)'),
                           border: n.isMention 
                             ? '1px solid rgba(234, 179, 8, 0.3)' 
-                            : (n.read ? '1px solid rgba(255, 255, 255, 0.06)' : '1px solid rgba(59, 130, 246, 0.25)'),
+                            : (n.read ? '1px solid rgba(255, 255, 255, 0.06)' : '1px solid rgba(20, 184, 166, 0.25)'),
                           transition: 'all 0.2s'
                         }}
                         onClick={() => {
@@ -5551,13 +6547,19 @@ function App() {
             {!showNotificationCenter && (
               <>
 
-            {/* User Search & Actions */}
-            <div className="sidebar-search border-b">
+            {/* User Search & Create Group */}
+            <div className="sidebar-search">
               <div className="search-input-wrapper">
                 <Search size={18} className="search-icon" />
                 <input 
-                  type="text" 
-                  placeholder="Find user by username..." 
+                  type="search"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="Search users or groups..." 
                   className="search-input" 
                   value={searchQuery}
                   onChange={handleSearchUsers}
@@ -5569,75 +6571,93 @@ function App() {
                 )}
               </div>
               
-              {/* Group Chat & Home Trigger */}
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button 
-                  className="new-group-btn" 
-                  style={{ width: 'auto', padding: '0 12px' }}
-                  onClick={() => {
-                    setActiveChat(null);
-                    setIsAdminOpen(false);
-                    setIsSettingsOpen(false);
-                  }}
-                  title="Home"
-                >
-                  <Home size={18} />
-                </button>
-                <button className="new-group-btn" style={{ flex: 1 }} onClick={() => setIsGroupModalOpen(true)}>
-                  <Plus size={18} />
-                  <span>Create Group</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                className="new-group-btn"
+                onClick={() => setIsGroupModalOpen(true)}
+                title="Create Group"
+                aria-label="Create Group"
+              >
+                <Plus size={18} />
+              </button>
             </div>
 
-            {/* Search Results list */}
-            {searchResults.length > 0 && (
-              <div className="search-results-list border-b animate-fade-in">
+            {/* Search Results or Conversations List */}
+            {searchResults.length > 0 ? (
+              <div className="search-results-list animate-fade-in">
                 <div className="section-title">Search Results ({searchResults.length})</div>
-                {searchResults.map(resultUser => (
-                  <div 
-                    key={resultUser._id} 
-                    className="search-user-item hover-item"
-                    onClick={() => startDirectMessage(resultUser)}
-                  >
-                    <div className="avatar">
-                      {resultUser.profilePic ? (
-                        <img src={resultUser.profilePic} alt={resultUser.username} />
-                      ) : (
-                        resultUser.username.substring(0, 2).toUpperCase()
-                      )}
-                      <div className={`status-dot ${resultUser.status}`}></div>
-                    </div>
-                    <div className="search-user-info">
-                      <span className="search-username">
-                        {resultUser.username}
-                        {(resultUser._id === user?.id || resultUser._id === user?._id) && (
-                          <span style={{ marginLeft: '6px', fontSize: '0.75rem', color: 'var(--primary)', fontWeight: 600 }}>(You)</span>
-                        )}
-                      </span>
-                      {(() => {
-                        const isRoot = resultUser.role === 'Root' || resultUser.username === 'rkdarpan';
-                        const isAdmin = resultUser.role === 'Admin' || (resultUser.isAdmin && !isRoot);
-                        const displayRole = isRoot ? 'Root' : isAdmin ? 'Admin' : null;
-
-                        if (!displayRole) return null;
-
-                        return (
-                          <span className={`badge-admin ${isRoot ? 'root' : 'subadmin'}`}>
-                            {displayRole}
+                {searchResults.map(resultItem => {
+                  const isGroupResult = Boolean(resultItem.isGroup || resultItem.resultType === 'group');
+                  if (isGroupResult) {
+                    return (
+                      <div
+                        key={`group-${resultItem._id}`}
+                        className="search-user-item hover-item"
+                        onClick={() => openGroupFromSearch(resultItem)}
+                      >
+                        <div className="avatar">
+                          {resultItem.groupPic ? (
+                            <img src={resultItem.groupPic} alt={resultItem.name} />
+                          ) : (
+                            <Users size={20} />
+                          )}
+                        </div>
+                        <div className="search-user-info" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span className="search-username">{resultItem.name}</span>
+                            <span className="badge-admin subadmin">Group</span>
+                          </div>
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            {resultItem.members?.length || 0} members
                           </span>
-                        );
-                      })()}
-                    </div>
-                    <ChevronRight size={16} className="chevron" />
-                  </div>
-                ))}
-              </div>
-            )}
+                        </div>
+                        <ChevronRight size={16} className="chevron" />
+                      </div>
+                    );
+                  }
 
-            {/* Conversations List */}
+                  return (
+                    <div 
+                      key={`user-${resultItem._id}`} 
+                      className="search-user-item hover-item"
+                      onClick={() => startDirectMessage(resultItem)}
+                    >
+                      <div className="avatar">
+                        {resultItem.profilePic ? (
+                          <img src={resultItem.profilePic} alt={resultItem.username} />
+                        ) : (
+                          resultItem.username.substring(0, 2).toUpperCase()
+                        )}
+                        <div className={`status-dot ${resultItem.status}`}></div>
+                      </div>
+                      <div className="search-user-info">
+                        <span className="search-username">
+                          {resultItem.username}
+                          {(resultItem._id === user?.id || resultItem._id === user?._id) && (
+                            <span style={{ marginLeft: '6px', fontSize: '0.75rem', color: 'var(--primary)', fontWeight: 600 }}>(You)</span>
+                          )}
+                        </span>
+                        {(() => {
+                          const isRoot = resultItem.role === 'Root' || resultItem.username === 'rkdarpan';
+                          const isAdmin = resultItem.role === 'Admin' || (resultItem.isAdmin && !isRoot);
+                          const displayRole = isRoot ? 'Root' : isAdmin ? 'Admin' : null;
+
+                          if (!displayRole) return null;
+
+                          return (
+                            <span className={`badge-admin ${isRoot ? 'root' : 'subadmin'}`}>
+                              {displayRole}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <ChevronRight size={16} className="chevron" />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <div className="conversations-list">
-              <div className="section-title">Conversations</div>
               {chats.length === 0 ? (
                 <div className="empty-chats">
                   <MessageSquare size={32} className="muted-icon" />
@@ -5659,6 +6679,7 @@ function App() {
                         setIsAdminOpen(false);
                         setIsSettingsOpen(false);
                       }}
+                      onContextMenu={(e) => handleChatCardContextMenu(e, chat)}
                     >
                       <div className="avatar">
                         {chat.isGroup ? (
@@ -5692,9 +6713,21 @@ function App() {
                                 ) : (
                                   chat.latestMessage.sender === null ? 'Deleted User: ' : ''
                                 )}
-                                {chat.latestMessage.fileUrl ? 
-                                  (chat.latestMessage.fileType?.startsWith('audio/') ? `🎤 Voice Message` : `📎 ${chat.latestMessage.fileName}`) 
-                                  : chat.latestMessage.content}
+                                {chat.latestMessage.fileUrl ? (
+                                  chat.latestMessage.fileType?.startsWith('audio/')
+                                    ? 'Voice Message'
+                                    : chat.latestMessage.fileType?.startsWith('image/')
+                                      ? 'Photo'
+                                      : chat.latestMessage.fileType?.startsWith('video/')
+                                        ? 'Video'
+                                        : (chat.latestMessage.fileName || 'File')
+                                ) : (
+                                  (chat.latestMessage.content || '')
+                                    .replace(/^🎤\s*Voice Message$/i, 'Voice Message')
+                                    .replace(/^📷\s*Photo$/i, 'Photo')
+                                    .replace(/^🎥\s*Video$/i, 'Video')
+                                    .replace(/^📎\s*/, '')
+                                )}
                               </span>
                               {user && chat.latestMessage.content && new RegExp(`@${user.username}\\b`, 'i').test(chat.latestMessage.content) && (
                                 <span style={{ fontSize: '0.65rem', color: '#eab308', marginLeft: '6px', border: '1px solid #eab308', padding: '1px 4px', borderRadius: '4px', flexShrink: 0 }}>
@@ -5737,18 +6770,58 @@ function App() {
                             className="chat-card-dropdown"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <button 
-                              type="button" 
-                              className="dropdown-item danger"
+                            <button
+                              type="button"
+                              className="dropdown-item"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setCardMenuOpenId(null);
-                                handleDeleteChat(chat._id);
+                                handleToggleMuteChat(chat._id);
+                              }}
+                            >
+                              {isChatMuted(chat) ? <Bell size={14} /> : <BellOff size={14} />}
+                              <span>{isChatMuted(chat) ? 'Unmute' : 'Mute'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="dropdown-item"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCardMenuOpenId(null);
+                                handleClearChatHistory(chat._id);
                               }}
                             >
                               <Trash2 size={14} />
-                              <span>Delete Chat Box</span>
+                              <span>Clear Chat History</span>
                             </button>
+                            <div style={{ height: '1px', background: 'var(--glass-border)', margin: '4px 0' }} />
+                            {chat.isGroup ? (
+                              <button
+                                type="button"
+                                className="dropdown-item danger"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCardMenuOpenId(null);
+                                  handleLeaveGroup(chat._id);
+                                }}
+                              >
+                                <LogOut size={14} />
+                                <span>Leave Group</span>
+                              </button>
+                            ) : (
+                              <button 
+                                type="button" 
+                                className="dropdown-item danger"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCardMenuOpenId(null);
+                                  handleDeleteChat(chat._id);
+                                }}
+                              >
+                                <Trash2 size={14} />
+                                <span>Delete Chat Box</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -5757,13 +6830,10 @@ function App() {
                 })
               )}
             </div>
+            )}
           </>
         )}
-        <VoiceCallRoom 
-          activeCall={activeCall} 
-          onLeave={handleEndCall} 
-          isMini={sidebarState === 'mini'}
-        />
+        <div ref={setDesktopCallSlot} className="desktop-voice-call-slot" />
       </div>
 
           {/* Sidebar Border Toggle Button */}
@@ -5795,34 +6865,34 @@ function App() {
               showConfirm={showConfirm}
               showAlert={showAlert}
               onOpenChat={async (chat) => {
-                let targetChat = chat;
                 try {
-                  const res = await fetch(`${API_BASE_URL}/chats/${chat._id}/join`, {
-                    method: 'POST',
+                  const res = await fetch(`${API_BASE_URL}/chats/${chat._id}`, {
                     headers: {
-                      'Authorization': `Bearer ${token}`,
-                      'Content-Type': 'application/json'
+                      'Authorization': `Bearer ${token}`
                     }
                   });
-                  if (res.ok) {
-                    const data = await res.json();
-                    if (data.chat) targetChat = data.chat;
+                  if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    showAlert(errData.error || 'Join this group first before opening it.');
+                    return;
                   }
+                  const targetChat = await res.json();
+                  setActiveChat(targetChat);
+                  setChats(prev => {
+                    const exists = prev.some(c => c._id === targetChat._id);
+                    if (exists) {
+                      return prev.map(c => c._id === targetChat._id ? targetChat : c);
+                    }
+                    return [targetChat, ...prev];
+                  });
+                  if (socketRef.current) {
+                    socketRef.current.emit('join_chat', targetChat._id);
+                  }
+                  setIsAdminOpen(false);
                 } catch (err) {
-                  console.error('Error joining chat:', err);
+                  console.error('Error opening group chat:', err);
+                  showAlert('Failed to open group chat.');
                 }
-                setActiveChat(targetChat);
-                setChats(prev => {
-                  const exists = prev.some(c => c._id === targetChat._id);
-                  if (exists) {
-                    return prev.map(c => c._id === targetChat._id ? targetChat : c);
-                  }
-                  return [targetChat, ...prev];
-                });
-                if (socketRef.current) {
-                  socketRef.current.emit('join_chat', targetChat._id);
-                }
-                setIsAdminOpen(false);
               }}
               socket={socketRef.current}
             />
@@ -5840,14 +6910,22 @@ function App() {
               requestNotificationPermission={requestNotificationPermission}
               sidebarState={sidebarState}
               setSidebarState={setSidebarState}
+              themePalette={themePalette}
+              setThemePalette={setThemePalette}
             />
           ) : activeChat ? (
             <div 
-              className={`chat-pane animate-fade-in ${syncPlayActive ? 'sync-play-active' : ''}`}
+              ref={chatPaneRef}
+              key={`chat-pane-${activeChat._id}`}
+              className={`chat-pane ${syncPlayActive ? 'sync-play-active' : ''} ${mobileChatClosing ? 'is-mobile-closing' : ''}`}
               onDragEnter={handleDragEnter}
               onDragLeave={handleDragLeave}
               onDragOver={handleDragOver}
               onDrop={handleDrop}
+              onTouchStart={handleChatPaneTouchStart}
+              onTouchMove={handleChatPaneTouchMove}
+              onTouchEnd={handleChatPaneTouchEnd}
+              onTouchCancel={handleChatPaneTouchEnd}
               style={{ position: 'relative' }}
             >
               {isDragging && (
@@ -5862,7 +6940,7 @@ function App() {
               {/* Chat Pane Header */}
               <div className="chat-header border-b">
                 <div className="chat-header-info">
-                  <button className="icon-btn mobile-back-btn" onClick={() => setActiveChat(null)} title="Back to Chats">
+                  <button className="icon-btn mobile-back-btn" onClick={handleMobileBackToChats} title="Back to Chats">
                     <ArrowLeft size={20} />
                   </button>
                   <div className="avatar">
@@ -5904,7 +6982,6 @@ function App() {
                         type="button"
                         className={`icon-btn ${isRoomActive ? 'call-header-btn-active' : ''}`}
                         title={isRoomActive ? `Voice Call Ongoing (${participantCount} active) - Click to Join` : "Start Voice Call"}
-                        style={{ margin: '0 10px' }}
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -5921,17 +6998,6 @@ function App() {
                     );
                   })()}
 
-                  {activeChat && syncPlayActive && (
-                    <button 
-                      type="button" 
-                      className={`icon-btn ${isSyncPlayHeaderHidden ? 'active' : ''}`}
-                      title={isSyncPlayHeaderHidden ? 'Show Video Controller Header' : 'Hide Video Controller Header'}
-                      onClick={() => setIsSyncPlayHeaderHidden(!isSyncPlayHeaderHidden)}
-                    >
-                      {isSyncPlayHeaderHidden ? <Eye size={20} /> : <EyeOff size={20} />}
-                    </button>
-                  )}
-
                   {activeChat && (() => {
                     const isBlockedOrBlocker = (() => {
                       if (!activeChat.isGroup) {
@@ -5947,40 +7013,39 @@ function App() {
 
                     if (isBlockedOrBlocker) return null;
 
+                    const hasActiveSession = Boolean(activeChat.syncPlay?.active && (activeChat.syncPlay?.videoId || activeChat.syncPlay?.downloadStatus === 'downloading'));
+
                     return (
                       <button 
                         type="button" 
-                        className={`icon-btn ${syncPlayActive ? 'active' : ''}`}
-                        title={syncPlayActive ? 'Close Sync Play View' : 'Start/Join Sync Play'}
+                        className={`icon-btn sync-play-header-trigger ${syncPlayActive && !syncPlayClosing ? 'active' : ''}`}
+                        title={syncPlayActive && !syncPlayClosing ? 'Close SyncPLay View' : hasActiveSession ? 'SyncPLay session active - Click to Join & Sync' : 'Open SyncPLay'}
                         onClick={() => {
-                          if (syncPlayActive) {
-                            changeSyncPlayActive(false);
+                          if (syncPlayActive && !syncPlayClosing) {
+                            closeLocalSyncPlayView();
                           } else {
-                            setIsInfoPanelOpen(false); // Close chat details panel when opening Sync Play
-                            if (activeChat.syncPlay && activeChat.syncPlay.active) {
-                              changeSyncPlayActive(true);
-                              setSyncPlayVideoId(activeChat.syncPlay.videoId);
-                              setSyncPlayIsPlaying(activeChat.syncPlay.isPlaying);
-                            } else {
-                              handleStartSyncPlay();
-                            }
+                            openLocalSyncPlayView();
                           }
                         }}
                       >
-                        <Tv size={20} />
+                        <Tv size={18} />
+                        <span className="sync-play-header-label">SyncPLay</span>
+                        {!(syncPlayActive && !syncPlayClosing) && hasActiveSession && (
+                          <span className="sync-play-live-dot" aria-hidden="true" />
+                        )}
                       </button>
                     );
                   })()}
 
                   <button 
                     type="button"
-                    className={`icon-btn ${isInfoPanelOpen ? 'active' : ''}`}
-                    title={isInfoPanelOpen ? 'Hide Chat Details' : 'Show Chat Details'}
+                    className={`icon-btn ${isInfoPanelOpen && !infoPanelClosing ? 'active' : ''}`}
+                    title={isInfoPanelOpen && !infoPanelClosing ? 'Hide Chat Details' : 'Show Chat Details'}
                     onClick={() => {
-                      const nextState = !isInfoPanelOpen;
-                      setIsInfoPanelOpen(nextState);
-                      if (nextState) {
-                        changeSyncPlayActive(false); // Close Sync Play panel when opening chat details
+                      if (isInfoPanelOpen && !infoPanelClosing) {
+                        closeInfoPanel();
+                      } else {
+                        openInfoPanel();
                       }
                     }}
                   >
@@ -5989,24 +7054,26 @@ function App() {
                 </div>
               </div>
 
-              <div className="chat-body-container" style={syncPlayActive && syncPlayLayoutReversed ? { flexDirection: 'row-reverse' } : {}}>
+              <div className="chat-body-container" style={syncPlayActive && syncPlayLayoutReversed && !isMobileViewport ? { flexDirection: 'row-reverse' } : {}}>
                 <div 
                   className="chat-left-side" 
                   style={
                     syncPlayActive 
                       ? { 
                           width: 'auto', 
-                          minWidth: window.innerWidth > 768 ? '460px' : 'none',
+                          minWidth: !isMobileViewport ? '460px' : 'none',
                           flexGrow: 1, 
                           flexShrink: 1 
                         } 
                       : {}
                   }
                 >
+                  <div ref={setMobileCallSlot} className="mobile-voice-call-slot" />
                   {/* Message History Feed */}
-                  <div className="messages-feed">
+                  <div ref={messagesFeedRef} className="messages-feed">
                 {messages.map((msg, index) => {
-                  const isOwn = msg.sender && msg.sender._id === user?.id;
+                  const currentUserId = (user?.id || user?._id)?.toString();
+                  const isOwn = Boolean(msg.sender && (msg.sender._id || msg.sender)?.toString() === currentUserId);
                   
                   return (
                     <div id={`msg-${msg._id}`} key={msg._id || index} className={`message-wrapper ${isOwn ? 'own' : 'other'} ${msg.reactions && msg.reactions.length > 0 ? 'has-reactions' : ''}`}>
@@ -6021,7 +7088,10 @@ function App() {
                       )}
                       <div className="message-bubble-wrapper">
                         {!isOwn && activeChat?.isGroup && <span className="message-sender-name">{msg.sender?.username || 'Deleted User'}</span>}
-                        <div className="message-bubble">
+                        <div
+                          className="message-bubble"
+                          onContextMenu={(e) => handleMessageContextMenu(e, msg, isOwn)}
+                        >
                           {/* Render reply quote */}
                           {msg.replyTo && (
                             <div 
@@ -6183,92 +7253,6 @@ function App() {
                           </div>
                         )}
                       </div>
-
-                      {/* Hover Action Menu */}
-                      <div className="message-hover-actions">
-                        <button 
-                          type="button" 
-                          className="msg-action-btn" 
-                          title="React"
-                          onClick={() => {
-                            setActiveReactionMessageId(activeReactionMessageId === msg._id ? null : msg._id);
-                            setActiveDropdownMessageId(null);
-                          }}
-                        >
-                          <Smile size={16} />
-                        </button>
-                        <button 
-                          type="button" 
-                          className="msg-action-btn" 
-                          title="Reply"
-                          onClick={() => {
-                            setReplyingToMessage(msg);
-                            setEditingMessage(null);
-                            setActiveDropdownMessageId(null);
-                          }}
-                        >
-                          <CornerUpLeft size={16} />
-                        </button>
-                        {(isOwn || user?.role === 'Root') && (
-                          <button 
-                            type="button" 
-                            className="msg-action-btn" 
-                            title="More options"
-                            onClick={() => {
-                              setActiveDropdownMessageId(activeDropdownMessageId === msg._id ? null : msg._id);
-                              setActiveReactionMessageId(null);
-                            }}
-                          >
-                            <MoreVertical size={16} />
-                          </button>
-                        )}
-                        
-                        {activeReactionMessageId === msg._id && (
-                          <div className="message-reactions-selector glass-panel">
-                            {REACTION_EMOJIS.map(emoji => (
-                              <button 
-                                key={emoji} 
-                                type="button" 
-                                className="reaction-emoji-option"
-                                onClick={() => handleReactToMessage(msg._id, emoji)}
-                              >
-                                {emoji}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        {activeDropdownMessageId === msg._id && (
-                          <div className="message-dropdown-menu glass-panel">
-                            {isOwn && msg.content && !msg.fileUrl && (
-                              <button 
-                                type="button" 
-                                className="dropdown-item"
-                                onClick={() => {
-                                  setActiveDropdownMessageId(null);
-                                  startEditingMessage(msg);
-                                }}
-                              >
-                                <Edit size={14} />
-                                <span>Edit</span>
-                              </button>
-                            )}
-                            {(isOwn || user?.role === 'Root') && (
-                              <button 
-                                type="button" 
-                                className="dropdown-item delete"
-                                onClick={() => {
-                                  setActiveDropdownMessageId(null);
-                                  handleDeleteMessage(msg._id);
-                                }}
-                              >
-                                <Trash2 size={14} />
-                                <span>Delete</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
                     </div>
                   );
                 })}
@@ -6393,7 +7377,7 @@ function App() {
                   }
                 }
                 return (
-                  <form onSubmit={handleSendMessage} className="chat-input-form border-t">
+                  <form onSubmit={handleSendMessage} autoComplete="off" className="chat-input-form border-t">
                     <input 
                       type="file" 
                       ref={fileInputRef} 
@@ -6431,11 +7415,6 @@ function App() {
                             className={`record-btn pause-resume ${isRecordingPaused ? 'paused' : ''}`} 
                             onClick={isRecordingPaused ? resumeRecording : pauseRecording} 
                             title={isRecordingPaused ? "Resume Recording" : "Pause Recording"}
-                            style={{
-                              background: isRecordingPaused ? 'rgba(6, 182, 212, 0.15)' : 'rgba(255, 255, 255, 0.1)',
-                              border: isRecordingPaused ? '1px solid rgba(6, 182, 212, 0.3)' : '1px solid rgba(255, 255, 255, 0.2)',
-                              color: isRecordingPaused ? 'var(--secondary)' : '#fff'
-                            }}
                           >
                             {isRecordingPaused ? <Mic size={18} /> : <Pause size={18} />}
                           </button>
@@ -6449,11 +7428,13 @@ function App() {
                           </button>
                         </div>
                       </div>
-                    ) : (
+                    ) : (() => {
+                      const hasSendableContent = Boolean(messageInput.trim() || pendingAttachment || editingMessage);
+                      return (
                       <>
                         <button 
                           type="button" 
-                          className="input-action-btn" 
+                          className="input-action-btn desktop-upload-btn" 
                           title="Send photo/video"
                           onClick={() => fileInputRef.current?.click()}
                         >
@@ -6466,7 +7447,21 @@ function App() {
                               type="button" 
                               className="emoji-inside-btn" 
                               title="Emojis"
-                              onClick={() => setEmojiPickerOpen(!emojiPickerOpen)}
+                              onMouseDown={(e) => {
+                                if (!isMobileViewport) e.preventDefault();
+                              }}
+                              onClick={() => {
+                                if (!emojiPickerOpen && messageInputRef.current) {
+                                  messageCursorRef.current = {
+                                    start: messageInputRef.current.selectionStart ?? messageInput.length,
+                                    end: messageInputRef.current.selectionEnd ?? messageInput.length
+                                  };
+                                  if (isMobileViewport) {
+                                    messageInputRef.current.blur();
+                                  }
+                                }
+                                setEmojiPickerOpen(!emojiPickerOpen);
+                              }}
                             >
                               <Smile size={20} />
                             </button>
@@ -6475,7 +7470,10 @@ function App() {
                               <div className="emoji-picker-popover glass-panel">
                                 <div className="emoji-picker-header">
                                   <input 
-                                    type="text" 
+                                    type="search"
+                                    inputMode="search"
+                                    enterKeyHint="search"
+                                    autoComplete="off"
                                     placeholder="Search emojis..." 
                                     className="emoji-search-input"
                                     value={emojiSearch}
@@ -6485,6 +7483,10 @@ function App() {
                                     <button 
                                       type="button" 
                                       className={`emoji-category-btn ${selectedEmojiCategory === 'All' ? 'active' : ''}`}
+                                      onPointerDown={(e) => {
+                                        if (document.activeElement === messageInputRef.current) e.preventDefault();
+                                      }}
+                                      onMouseDown={(e) => e.preventDefault()}
                                       onClick={() => { setSelectedEmojiCategory('All'); setEmojiSearch(''); }}
                                     >
                                       All
@@ -6494,6 +7496,10 @@ function App() {
                                         key={cat.name}
                                         type="button" 
                                         className={`emoji-category-btn ${selectedEmojiCategory === cat.name ? 'active' : ''}`}
+                                        onPointerDown={(e) => {
+                                          if (document.activeElement === messageInputRef.current) e.preventDefault();
+                                        }}
+                                        onMouseDown={(e) => e.preventDefault()}
                                         onClick={() => { setSelectedEmojiCategory(cat.name); setEmojiSearch(''); }}
                                       >
                                         {cat.name.split(' ')[0]}
@@ -6511,7 +7517,11 @@ function App() {
                                             key={emoji} 
                                             type="button" 
                                             className="emoji-item"
-                                            onClick={() => handleEmojiClick(emoji)}
+                                            onPointerDown={(e) => {
+                                              if (document.activeElement === messageInputRef.current) e.preventDefault();
+                                            }}
+                                            onMouseDown={(e) => e.preventDefault()}
+                                            onClick={(e) => handleEmojiClick(emoji, e)}
                                           >
                                             {emoji}
                                           </button>
@@ -6535,6 +7545,7 @@ function App() {
                               maxHeight: '200px',
                               overflowY: 'auto',
                               width: '250px',
+                              maxWidth: 'calc(100vw - 40px)',
                               zIndex: 50,
                               background: 'var(--glass-bg)',
                               border: '1px solid var(--glass-border)',
@@ -6578,17 +7589,56 @@ function App() {
 
                           <input 
                             ref={messageInputRef}
-                            type="text" 
+                            type="search"
+                            inputMode="text"
+                            enterKeyHint="send"
+                            autoComplete="off"
+                            autoCorrect="on"
+                            autoCapitalize="sentences"
+                            name="alaap-chat-message"
                             placeholder="Say something to Alaap..." 
                             className="chat-text-input-inside" 
                             value={messageInput}
-                            onChange={handleMessageInputChange}
+                            onChange={(e) => {
+                              messageCursorRef.current = {
+                                start: e.target.selectionStart,
+                                end: e.target.selectionEnd
+                              };
+                              handleMessageInputChange(e);
+                            }}
+                            onSelect={(e) => {
+                              messageCursorRef.current = {
+                                start: e.target.selectionStart,
+                                end: e.target.selectionEnd
+                              };
+                            }}
+                            onClick={(e) => {
+                              messageCursorRef.current = {
+                                start: e.target.selectionStart,
+                                end: e.target.selectionEnd
+                              };
+                            }}
+                            onKeyUp={(e) => {
+                              messageCursorRef.current = {
+                                start: e.target.selectionStart,
+                                end: e.target.selectionEnd
+                              };
+                            }}
                             onPaste={handlePaste}
                           />
 
+                          <button
+                            type="button"
+                            className="mobile-upload-inside-btn"
+                            title="Send photo/video"
+                            onClick={() => fileInputRef.current?.click()}
+                          >
+                            <UploadCloud size={20} />
+                          </button>
+
                           <button 
                             type="button" 
-                            className="voice-inside-btn" 
+                            className="voice-inside-btn desktop-voice-btn" 
                             onClick={startRecording} 
                             title="Record voice message"
                           >
@@ -6596,11 +7646,32 @@ function App() {
                           </button>
                         </div>
 
-                        <button type="submit" className="send-msg-btn" disabled={!messageInput.trim() && !pendingAttachment}>
+                        <button type="submit" className="send-msg-btn desktop-send-btn" disabled={!hasSendableContent}>
                           <Send size={18} />
                         </button>
+
+                        {hasSendableContent ? (
+                          <button
+                            type="submit"
+                            className="send-msg-btn mobile-send-voice-btn"
+                            onMouseDown={(e) => e.preventDefault()}
+                            title="Send message"
+                          >
+                            <Send size={19} />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="send-msg-btn mobile-send-voice-btn"
+                            onClick={startRecording}
+                            title="Record voice message"
+                          >
+                            <Mic size={20} />
+                          </button>
+                        )}
                       </>
-                    )}
+                      );
+                    })()}
                   </form>
                 );
               })()}
@@ -6609,65 +7680,45 @@ function App() {
             {syncPlayActive && (
               <>
                 <div 
-                  className="resize-handle" 
+                  className={`resize-handle ${syncPlayClosing ? 'is-closing' : ''}`}
                   onMouseDown={handleSyncPlayResizeMouseDown}
-                />
+                >
+                  <button 
+                    type="button"
+                    className="sync-play-switch-side-btn desktop-only-btn"
+                    title="Switch Layout Side"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSyncPlayLayoutReversed(prev => !prev);
+                    }}
+                  >
+                    <ArrowLeftRight size={14} />
+                  </button>
+                </div>
                 <div 
-                  className={`chat-right-side sync-play-panel animate-fade-in ${syncPlayLayoutReversed ? 'border-r' : 'border-l'}`}
+                  key={`sync-play-panel-${activeChat._id}`}
+                  className={`chat-right-side sync-play-panel ${syncPlayLayoutReversed && !isMobileViewport ? 'border-r is-reversed' : 'border-l'} ${syncPlayClosing ? 'is-closing' : ''}`}
                   style={{ 
                     width: `${syncPlayWidth}px`,
-                    maxWidth: window.innerWidth > 768 ? 'calc(100% - 475px)' : 'none',
+                    '--sp-width': `${syncPlayWidth}px`,
+                    maxWidth: !isMobileViewport ? 'calc(100% - 475px)' : 'none',
                     flexGrow: 0,
                     flexShrink: 0
                   }}
                 >
-                <div className="sync-play-header border-b" style={{ display: isSyncPlayHeaderHidden ? 'none' : 'flex' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Tv size={18} className="animate-pulse" style={{ color: 'var(--primary)' }} />
-                    <h3 style={{ margin: 0 }}>Sync Play</h3>
-                  </div>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <button 
-                      type="button"
-                      className="icon-btn desktop-only-btn"
-                      title="Switch Layout Side"
-                      onClick={() => setSyncPlayLayoutReversed(prev => !prev)}
-                      style={{ width: '32px', height: '32px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--glass-bg)', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', borderRadius: 'var(--radius-md)', cursor: 'pointer' }}
-                    >
-                      <ArrowLeftRight size={16} />
-                    </button>
-                    <button 
-                      type="button"
-                      className={`btn btn-sm ${showSyncPlayHistoryTab ? 'btn-primary' : 'btn-secondary'}`}
-                      onClick={() => setShowSyncPlayHistoryTab(prev => !prev)}
-                      title="View Video History"
-                      style={{ width: '32px', height: '32px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                    >
-                      <History size={15} />
-                    </button>
-
-                    <button 
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={handleEndSyncPlayGroup}
-                    >
-                      End Session
-                    </button>
-                  </div>
-                </div>
-
               <div className="sync-play-content">
                 {showSyncPlayHistoryTab ? (
-                  <div className="sync-play-history-panel" style={{ display: 'flex', flexDirection: 'column', gap: '15px', height: '100%' }}>
+                  <div className="sync-play-history-panel" style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <h4 style={{ margin: 0, fontSize: '15px', color: '#fff', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <History size={16} style={{ color: 'var(--primary)' }} />
+                      <h4 style={{ margin: 0, fontSize: '15px', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <History size={16} style={{ color: 'var(--primary-light)' }} />
                         <span>Playback History</span>
                       </h4>
                       <button 
                         type="button" 
                         className="btn btn-secondary btn-sm"
-                        onClick={() => setShowSyncPlayHistoryTab(false)}
+                        onClick={returnToSyncPlayPlayerView}
                       >
                         Back to Player
                       </button>
@@ -6703,10 +7754,10 @@ function App() {
                                 flexDirection: 'column',
                                 gap: '6px',
                                 padding: '12px',
-                                background: isCurrentlyPlaying ? 'rgba(59, 130, 246, 0.15)' : 'rgba(255, 255, 255, 0.03)',
-                                border: isCurrentlyPlaying ? '1px solid #3b82f6' : '1px solid var(--glass-border)',
+                                background: isCurrentlyPlaying ? 'var(--primary-soft)' : 'var(--bg-tertiary)',
+                                border: isCurrentlyPlaying ? '1px solid var(--primary)' : '1px solid var(--glass-border)',
                                 borderRadius: 'var(--radius-md)',
-                                transition: 'all 0.2s ease'
+                                animationDelay: `${Math.min(idx, 5) * 40}ms`
                               }}
                             >
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', width: '100%' }}>
@@ -6715,7 +7766,7 @@ function App() {
                                     style={{
                                       fontSize: '13px',
                                       fontWeight: '600',
-                                      color: '#fff',
+                                      color: 'var(--text-primary)',
                                       maxHeight: '40px',
                                       overflow: 'hidden',
                                       textOverflow: 'ellipsis',
@@ -6729,7 +7780,7 @@ function App() {
                                     {item.videoTitle || 'Video'}
                                   </div>
                                   {isCurrentlyPlaying && (
-                                    <span style={{ fontSize: '10px', padding: '2px 6px', background: '#3b82f6', color: '#fff', borderRadius: '10px', fontWeight: 'bold', flexShrink: 0 }}>
+                                    <span style={{ fontSize: '10px', padding: '2px 8px', background: 'var(--primary)', color: '#fff', borderRadius: '10px', fontWeight: 600, flexShrink: 0 }}>
                                       Playing
                                     </span>
                                   )}
@@ -6761,8 +7812,9 @@ function App() {
                                   className="btn btn-secondary btn-sm"
                                   style={{ marginTop: '5px', width: 'fit-content' }}
                                   onClick={() => {
-                                    handleChangeVideo(item.videoId);
+                                    showSyncPlayHistoryTabRef.current = false;
                                     setShowSyncPlayHistoryTab(false);
+                                    handleChangeVideo(item.videoId);
                                   }}
                                 >
                                   Replay Video
@@ -6789,7 +7841,7 @@ function App() {
                     </div>
                   </div>
                 ) : (
-                  <>
+                  <div className="sync-play-player-stage">
                     <div className="yt-player-container" style={{ position: 'relative', width: '100%', aspectRatio: '16/9', background: '#000', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                     <div id="sync-play-yt-player" style={{ display: (syncPlayDownloadStatus !== 'completed' && !syncPlayVideoUrl) ? 'block' : 'none', width: '100%', height: '100%' }}></div>
                     
@@ -6825,8 +7877,8 @@ function App() {
                                   alignItems: 'center',
                                   gap: '12px',
                                   padding: '10px 16px',
-                                  background: '#081126',
-                                  border: '1px solid #16264c',
+                                  background: '#141415',
+                                  border: '1px solid rgba(237, 237, 237, 0.08)',
                                   borderRadius: 'var(--radius-md)',
                                   boxShadow: 'none',
                                   cursor: 'pointer'
@@ -6909,19 +7961,12 @@ function App() {
                           onPause={handleVideoPause}
                           onSeeking={() => {
                             lastSeekTimeRef.current = Date.now();
-                            ignorePlayerStateChangeRef.current = true;
-                            peerProgressMapRef.current = {};
                             setSyncLagSec(0);
                           }}
                           onSeeked={(e) => {
                             lastSeekTimeRef.current = Date.now();
-                            peerProgressMapRef.current = {};
                             setSyncLagSec(0);
-                            handleVideoSeeked(e);
                             updateBufferedRanges(e.target);
-                            setTimeout(() => {
-                              ignorePlayerStateChangeRef.current = false;
-                            }, 1500);
                           }}
                           onLoadedMetadata={(e) => {
                             if (jellyfinDurationRef.current && jellyfinDurationRef.current > 0) {
@@ -6959,6 +8004,22 @@ function App() {
                           }}
                           onClick={handleVideoAreaClick}
                         />
+
+                        {syncPlayAutoplayBlocked && (
+                          <div
+                            className="sync-play-autoplay-overlay"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSyncPlayAutoplayBlocked(false);
+                              handleForceSync();
+                            }}
+                          >
+                            <button type="button" className="btn btn-primary btn-sm">
+                              <Play size={15} />
+                              <span>Tap to Resume Synced Playback</span>
+                            </button>
+                          </div>
+                        )}
 
                         {/* Animated Double-Click Skip Ripple Badge Overlay */}
                         {skipIndicator && (
@@ -7052,7 +8113,7 @@ function App() {
                               style={{
                                 width: `${videoDuration ? (videoCurrentTime / videoDuration) * 100 : 0}%`,
                                 height: '100%',
-                                background: '#3b82f6', // blue color timeline
+                                background: '#14b8a6', // blue color timeline
                                 borderRadius: '4px',
                                 position: 'relative',
                                 zIndex: 1
@@ -7070,7 +8131,7 @@ function App() {
                                   borderRadius: '50%',
                                   background: '#fff',
                                   boxShadow: '0 2px 6px rgba(0,0,0,0.6)',
-                                  border: '2px solid #3b82f6',
+                                  border: '2px solid #14b8a6',
                                   transition: 'transform 0.15s ease, opacity 0.15s ease',
                                   opacity: (isHoveringTimeline || isDraggingTimeline) ? 1 : 0.8
                                 }}
@@ -7187,38 +8248,41 @@ function App() {
                                 </select>
                               </div>
 
-                              {/* Toggle Floating Chat Button */}
-                              <button 
-                                type="button" 
-                                className="syncplay-control-btn"
-                                style={{ 
-                                  color: showFloatingChat ? 'var(--primary)' : '#fff'
-                                }}
-                                onClick={() => setShowFloatingChat(prev => !prev)}
-                                title="Toggle Floating Chat"
-                              >
-                                <MessageSquare size={18} />
-                              </button>
+                              {/* Fullscreen-only Desktop Canvas Actions: Floating Chat & Screenshot */}
+                              {isFullscreenActive && !isMobileViewport && (
+                                <>
+                                  <button 
+                                    type="button" 
+                                    className="syncplay-control-btn syncplay-canvas-desktop-fs-only"
+                                    style={{ 
+                                      color: showFloatingChat ? 'var(--primary)' : '#fff'
+                                    }}
+                                    onClick={() => setShowFloatingChat(prev => !prev)}
+                                    title="Toggle Floating Chat"
+                                  >
+                                    <MessageSquare size={18} />
+                                  </button>
 
-                              {/* Share Frame Button */}
-                              <button 
-                                type="button" 
-                                className="syncplay-control-btn"
-                                style={{ 
-                                  color: '#fff', 
-                                  cursor: (uploading || isSharingFrame) ? 'not-allowed' : 'pointer',
-                                  opacity: (uploading || isSharingFrame) ? 0.6 : 1
-                                }}
-                                onClick={handleSyncPlayScreenshot}
-                                title="Share Frame"
-                                disabled={uploading || isSharingFrame}
-                              >
-                                {isSharingFrame ? (
-                                  <Loader2 className="animate-spin" size={18} />
-                                ) : (
-                                  <ScreenShare size={18} />
-                                )}
-                              </button>
+                                  <button 
+                                    type="button" 
+                                    className="syncplay-control-btn syncplay-canvas-desktop-fs-only"
+                                    style={{ 
+                                      color: '#fff', 
+                                      cursor: (uploading || isSharingFrame) ? 'not-allowed' : 'pointer',
+                                      opacity: (uploading || isSharingFrame) ? 0.6 : 1
+                                    }}
+                                    onClick={handleSyncPlayScreenshot}
+                                    title="Share Frame"
+                                    disabled={uploading || isSharingFrame}
+                                  >
+                                    {isSharingFrame ? (
+                                      <Loader2 className="animate-spin" size={18} />
+                                    ) : (
+                                      <ScreenShare size={18} />
+                                    )}
+                                  </button>
+                                </>
+                              )}
 
                               {/* Fullscreen Button */}
                               <button 
@@ -7233,7 +8297,7 @@ function App() {
                           </div>
                         </div>
 
-                        {showFloatingChat && (
+                        {showFloatingChat && isFullscreenActive && !isMobileViewport && (
                           <div 
                             ref={floatingChatContainerRef}
                             className="floating-chat-container glass-panel"
@@ -7248,8 +8312,8 @@ function App() {
                               maxHeight: 'calc(100% - 30px)',
                               display: 'flex',
                               flexDirection: 'column',
-                              background: '#081126',
-                              border: '1px solid #16264c',
+                              background: '#141415',
+                              border: '1px solid rgba(237, 237, 237, 0.08)',
                               borderRadius: '14px',
                               zIndex: 10,
                               color: '#fff',
@@ -7270,8 +8334,8 @@ function App() {
                                 alignItems: 'center',
                                 justifyContent: 'space-between',
                                 padding: '12px 16px',
-                                borderBottom: '1px solid #16264c',
-                                background: '#050b1a',
+                                borderBottom: '1px solid rgba(237, 237, 237, 0.08)',
+                                background: '#0f0f10',
                                 cursor: isDraggingFloatingChat ? 'grabbing' : 'grab',
                                 userSelect: 'none',
                                 touchAction: 'none'
@@ -7292,7 +8356,8 @@ function App() {
                               </div>
                               <button 
                                 type="button" 
-                                style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.6)', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center' }}
+                                className="floating-chat-close-btn"
+                                title="Close Floating Chat"
                                 onClick={() => setShowFloatingChat(false)}
                               >
                                 <X size={16} />
@@ -7312,27 +8377,39 @@ function App() {
                               }}
                             >
                               {messages.map((msg, index) => {
-                                const isOwn = msg.sender && msg.sender._id === user?.id;
-                                const isImage = msg.fileUrl && (msg.fileType?.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|svg)($|\?)/i.test(msg.fileUrl));
-                                const isAudio = msg.fileUrl && (msg.fileType?.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|webm)($|\?)/i.test(msg.fileUrl));
-                                const isVideo = msg.fileUrl && (msg.fileType?.startsWith('video/') || /\.(mp4|webm|ogg|mov)($|\?)/i.test(msg.fileUrl));
+                                const currentUserId = (user?.id || user?._id)?.toString();
+                                const isOwn = Boolean(msg.sender && (msg.sender._id || msg.sender)?.toString() === currentUserId);
+                                const isImage = msg.fileUrl && (msg.fileType?.startsWith('image/') || (!msg.fileType && /\.(jpg|jpeg|png|gif|webp|svg)($|\?)/i.test(msg.fileUrl)));
+                                const isAudio = msg.fileUrl && (msg.fileType?.startsWith('audio/') || (!msg.fileType?.startsWith('video/') && /\.(mp3|wav|ogg|m4a|webm)($|\?)/i.test(msg.fileUrl)));
+                                const isVideo = msg.fileUrl && !isAudio && (msg.fileType?.startsWith('video/') || /\.(mp4|webm|ogg|mov)($|\?)/i.test(msg.fileUrl));
+                                const hasDisplayText = Boolean(msg.content && (!msg.fileUrl || (!msg.content.startsWith('Sent a file:') && msg.content !== '📷 Photo' && msg.content !== '🎤 Voice Message' && !msg.content.startsWith('📎 '))));
+                                const isAudioOnly = isAudio && !isImage && !isVideo && !hasDisplayText;
 
                                 return (
-                                  <div key={msg._id || index} style={{
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    alignItems: isOwn ? 'flex-end' : 'flex-start',
-                                    maxWidth: '90%',
-                                    alignSelf: isOwn ? 'flex-end' : 'flex-start'
-                                  }}>
+                                  <div
+                                    key={msg._id || index}
+                                    className={`floating-chat-msg ${isOwn ? 'own' : 'other'}`}
+                                    style={{
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      alignItems: isOwn ? 'flex-end' : 'flex-start',
+                                      maxWidth: '92%',
+                                      alignSelf: isOwn ? 'flex-end' : 'flex-start'
+                                    }}
+                                  >
                                     {!isOwn && (
                                       <span style={{ fontSize: '10px', color: 'var(--primary)', marginBottom: '2px', fontWeight: '500' }}>
                                         {msg.sender?.username || 'User'}
                                       </span>
                                     )}
+                                    {isAudioOnly ? (
+                                      <div className="floating-chat-audio-wrap">
+                                        <AudioMessagePlayer src={msg.fileUrl} />
+                                      </div>
+                                    ) : (
                                     <div style={{
-                                      background: isOwn ? '#0d1c3e' : '#09132a',
-                                      border: isOwn ? '1px solid #1e3366' : '1px solid #16264c',
+                                      background: isOwn ? '#1e2626' : '#19191b',
+                                      border: isOwn ? '1px solid rgba(237, 237, 237, 0.14)' : '1px solid rgba(237, 237, 237, 0.08)',
                                       padding: '8px 12px',
                                       borderRadius: '8px',
                                       borderTopRightRadius: isOwn ? '2px' : '8px',
@@ -7360,7 +8437,7 @@ function App() {
                                             if (document.fullscreenElement && document.exitFullscreen) {
                                               document.exitFullscreen().catch(err => console.error(err));
                                             }
-                                            setSyncPlayActive(false);
+                                            closeLocalSyncPlayView();
                                             setPreviewImageUrl(msg.fileUrl);
                                             setPreviewImageMsg(msg);
                                           }}
@@ -7379,9 +8456,9 @@ function App() {
                                         </div>
                                       )}
 
-                                      {/* Audio Message */}
+                                      {/* Audio Message (with caption) */}
                                       {isAudio && (
-                                        <div style={{ minWidth: '180px' }}>
+                                        <div className="floating-chat-audio-wrap">
                                           <AudioMessagePlayer src={msg.fileUrl} />
                                         </div>
                                       )}
@@ -7399,19 +8476,20 @@ function App() {
                                           href={msg.fileUrl} 
                                           target="_blank" 
                                           rel="noopener noreferrer" 
-                                          style={{ color: '#60a5fa', textDecoration: 'underline', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                          style={{ color: '#2dd4bf', textDecoration: 'underline', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
                                         >
                                           📎 {msg.fileName || 'Download attachment'}
                                         </a>
                                       )}
 
                                       {/* Message Content (Text & Emojis) */}
-                                      {msg.content && (!msg.fileUrl || (!msg.content.startsWith('Sent a file:') && msg.content !== '📷 Photo' && msg.content !== '🎤 Voice Message' && !msg.content.startsWith('📎 '))) && (
+                                      {hasDisplayText && (
                                         <span style={{ fontSize: '13px', whiteSpace: 'pre-wrap' }}>
                                           {msg.content}
                                         </span>
                                       )}
                                     </div>
+                                    )}
                                     <span style={{ fontSize: '9px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
                                       {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                     </span>
@@ -7429,8 +8507,8 @@ function App() {
                                 height: 'auto',
                                 padding: '10px 12px',
                                 gap: '8px',
-                                background: '#050b1a',
-                                borderTop: '1px solid #16264c',
+                                background: '#0f0f10',
+                                borderTop: '1px solid rgba(237, 237, 237, 0.08)',
                                 position: 'relative'
                               }}
                             >
@@ -7459,8 +8537,8 @@ function App() {
                                         left: '0',
                                         width: '260px',
                                         maxHeight: '280px',
-                                        background: '#081126',
-                                        border: '1px solid #16264c',
+                                        background: '#141415',
+                                        border: '1px solid rgba(237, 237, 237, 0.08)',
                                         borderRadius: '14px',
                                         boxShadow: 'none',
                                         zIndex: 100,
@@ -7655,17 +8733,25 @@ function App() {
                         flexDirection: 'column',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        background: '#060d1e',
+                        background: '#0f0f10',
                         color: '#fff',
                         padding: '20px',
                         textAlign: 'center',
                         zIndex: 10
                       }}>
-                        <Tv size={48} style={{ color: 'var(--primary)', marginBottom: '15px', opacity: 0.8 }} />
-                        <h4 style={{ margin: '0 0 8px 0', color: '#fff', fontSize: '16px', fontWeight: '600' }}>No Video Loaded</h4>
-                        <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.6)', margin: '0 0 16px 0', maxWidth: '85%' }}>
-                          Paste a video URL below to start playing in sync with your group!
+                        <Tv size={44} style={{ color: 'var(--primary)', marginBottom: '12px', opacity: 0.85 }} />
+                        <h4 style={{ margin: '0 0 8px 0', color: 'var(--text-primary)', fontSize: '16px', fontWeight: '600' }}>No Video Loaded</h4>
+                        <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: '0 0 16px 0', maxWidth: '85%' }}>
+                          Open Video Sources to load from YouTube, Server Folder, or Jellyfin.
                         </p>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => setIsVideoSourceModalOpen(true)}
+                        >
+                          <Film size={15} />
+                          <span>Choose Video Source</span>
+                        </button>
                       </div>
                     )}
 
@@ -7685,226 +8771,125 @@ function App() {
                     )}
                   </div>
 
-                  <div className="sync-play-controls border-t">
-                    <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
-                      <div style={{ position: 'relative', flexGrow: 1, display: 'flex', alignItems: 'center' }}>
-                        {(() => {
-                          const isDownloadingVideo = syncPlayDownloadStatus === 'downloading' || activeChat?.syncPlay?.downloadStatus === 'downloading';
-                          const downloadingUser = syncPlayDownloadDetails?.downloadingBy || activeChat?.syncPlay?.downloadingBy || activeChat?.syncPlay?.senderName;
-                          const placeholderText = isDownloadingVideo 
-                            ? (downloadingUser ? `Downloading by ${downloadingUser}... Please wait` : 'Downloading video via link... Please wait')
-                            : "Paste video link...";
-
-                          return (
-                            <>
-                              <input 
-                                type="text"
-                                placeholder={placeholderText}
-                                disabled={isDownloadingVideo}
-                                className="sync-play-url-input"
-                                style={{ 
-                                  width: '100%', 
-                                  paddingRight: '50px',
-                                  opacity: isDownloadingVideo ? 0.6 : 1,
-                                  cursor: isDownloadingVideo ? 'not-allowed' : 'text'
-                                }}
-                                value={syncPlayInputUrl}
-                                onChange={(e) => setSyncPlayInputUrl(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    if (isDownloadingVideo) {
-                                      showAlert('A video download is currently in progress. Please wait for it to complete.');
-                                      return;
-                                    }
-                                    handleChangeVideo(syncPlayInputUrl);
-                                  }
-                                }}
-                              />
-                              <button 
-                                type="button"
-                                disabled={isDownloadingVideo}
-                                className="btn btn-primary btn-sm sync-play-load-btn"
-                                style={{
-                                  position: 'absolute',
-                                  right: '0',
-                                  top: '0',
-                                  padding: '0 16px',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  height: '100%',
-                                  borderRadius: '0 var(--radius-sm) var(--radius-sm) 0',
-                                  opacity: isDownloadingVideo ? 0.5 : 1,
-                                  cursor: isDownloadingVideo ? 'not-allowed' : 'pointer'
-                                }}
-                                onClick={() => {
-                                  if (isDownloadingVideo) {
-                                    showAlert('A video download is currently in progress. Please wait for it to complete.');
-                                    return;
-                                  }
-                                  handleChangeVideo(syncPlayInputUrl);
-                                }}
-                                title={isDownloadingVideo ? "Video download in progress..." : "Load Video"}
-                              >
-                                <ArrowRight size={16} />
-                              </button>
-                            </>
-                          );
-                        })()}
-                      </div>
-
+                  <div className="sync-play-controls">
+                    <div className="sync-play-toolbar">
+                      {/* 1. Play / Pause */}
                       <button 
                         type="button"
-                        className="btn btn-secondary btn-sm"
-                        style={{
-                          background: externalVideosStatus.canUseExternalVideos ? '#0b1631' : '#081126',
-                          border: externalVideosStatus.canUseExternalVideos ? '1px solid #1e3366' : '1px solid #16264c',
-                          color: externalVideosStatus.canUseExternalVideos ? '#ffffff' : 'rgba(255, 255, 255, 0.4)',
-                          fontWeight: '600',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          whiteSpace: 'nowrap',
-                          filter: externalVideosStatus.canUseExternalVideos ? 'none' : 'grayscale(100%)',
-                          opacity: externalVideosStatus.canUseExternalVideos ? 1 : 0.6,
-                          cursor: externalVideosStatus.canUseExternalVideos ? 'pointer' : 'not-allowed'
-                        }}
-                        title="Server Folder"
-                        onClick={() => {
-                          if (externalVideosStatus.canUseExternalVideos) {
-                            setIsExternalVideosModalOpen(true);
-                          } else {
-                            showAlert("Server videos feature is not enabled for your account. Please contact system administrator.");
-                          }
-                        }}
-                      >
-                        <Folder size={16} />
-                      </button>
-
-                      <button 
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        style={{
-                          background: jellyfinStatus.canUseJellyfin ? '#0b1631' : '#081126',
-                          border: jellyfinStatus.canUseJellyfin ? '1px solid #1e3366' : '1px solid #16264c',
-                          color: jellyfinStatus.canUseJellyfin ? '#ffffff' : 'rgba(255, 255, 255, 0.4)',
-                          fontWeight: '600',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          whiteSpace: 'nowrap',
-                          filter: jellyfinStatus.canUseJellyfin ? 'none' : 'grayscale(100%)',
-                          opacity: jellyfinStatus.canUseJellyfin ? 1 : 0.6,
-                          cursor: jellyfinStatus.canUseJellyfin ? 'pointer' : 'not-allowed'
-                        }}
-                        onClick={() => {
-                          if (jellyfinStatus.canUseJellyfin) {
-                            setIsJellyfinModalOpen(true);
-                          } else {
-                            if (!jellyfinStatus.configured) {
-                              showAlert("Jellyfin server URL is not configured yet in Alaap Control Center.");
-                            } else if (!jellyfinStatus.globalEnabled) {
-                              showAlert("Jellyfin integration is currently disabled by system administrator.");
-                            } else {
-                              showAlert("Jellyfin feature is not enabled for your account. Please contact system administrator.");
-                            }
-                          }
-                        }}
-                      >
-                        <JellyfinLogo size={16} />
-                        <span>Jellyfin</span>
-                      </button>
-                    </div>
-
-                    <div className="sync-play-buttons" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                      <button 
-                        type="button"
-                        className="btn btn-secondary btn-sm flex items-center gap-1"
-                        style={{ display: 'flex', alignItems: 'center', gap: '4px' }}
+                        className="icon-btn sync-play-tool-btn"
                         onClick={handlePlayerPlayPause}
+                        title={syncPlayIsPlaying ? 'Pause' : 'Play'}
                       >
-                        {syncPlayIsPlaying ? <Pause size={14} /> : <Play size={14} />}
-                        <span>{syncPlayIsPlaying ? 'Pause' : 'Play'}</span>
+                        {syncPlayIsPlaying ? <Pause size={17} /> : <Play size={17} />}
                       </button>
 
+                      {/* 2. Screenshot */}
                       <button 
                         type="button"
-                        className="btn btn-secondary btn-sm flex items-center justify-center"
-                        style={{ 
-                          display: 'flex', 
-                          alignItems: 'center', 
-                          justifyContent: 'center'
-                        }}
+                        className="icon-btn sync-play-tool-btn"
                         onClick={handleSyncPlayScreenshot}
-                        title="Share Frame"
+                        title="Share Screenshot"
                         disabled={uploading || isSharingFrame}
                       >
                         {isSharingFrame ? (
-                          <Loader2 className="animate-spin" size={14} />
+                          <Loader2 className="animate-spin" size={17} />
                         ) : (
-                          <ScreenShare size={14} />
+                          <ScreenShare size={17} />
                         )}
                       </button>
-                      
+
+                      {/* 3. Force Sync */}
+                      {!getChatDetails(activeChat).isSelf && (() => {
+                        const absDrift = Math.abs(syncLagSec);
+                        const formattedDrift = absDrift < 60
+                          ? `${absDrift.toFixed(1)}s`
+                          : `${Math.floor(absDrift / 60)}m ${(absDrift % 60).toFixed(1)}s`;
+                        const driftSign = syncLagSec >= 0 ? '-' : '+';
+                        const isDangerDrift = absDrift > 1.5;
+                        const showDriftBadge = absDrift > 0.4;
+
+                        return (
+                          <button 
+                            type="button"
+                            className={`icon-btn sync-play-tool-btn ${isDangerDrift ? 'sync-lag-danger' : ''}`}
+                            style={showDriftBadge ? { width: 'auto', padding: '0 10px', gap: '6px', fontSize: '12px', fontWeight: 500 } : undefined}
+                            onClick={handleForceSync}
+                            title={showDriftBadge ? `${syncLagSec >= 0 ? 'Behind' : 'Ahead'} by ${formattedDrift} - Click to Sync` : 'Sync with Room'}
+                          >
+                            <RefreshCw size={16} className={isDangerDrift ? 'animate-spin' : ''} />
+                            {showDriftBadge && (
+                              <span>{driftSign}{formattedDrift}</span>
+                            )}
+                          </button>
+                        );
+                      })()}
+
+                      {/* 4. Video Sources */}
                       <button 
                         type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => handleSkipTime(-10)}
+                        className={`icon-btn sync-play-tool-btn ${isVideoSourceModalOpen ? 'active' : ''}`}
+                        onClick={() => setIsVideoSourceModalOpen(true)}
+                        title="Video Sources (YouTube, Server Folder, Jellyfin)"
                       >
-                        -10s
-                      </button>
-                      
-                      <button 
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => handleSkipTime(10)}
-                      >
-                        +10s
+                        <Film size={17} />
                       </button>
 
-                      {!getChatDetails(activeChat).isSelf && (
-                        <button 
-                          type="button"
-                          className={`btn btn-sm flex items-center gap-1 ${syncLagSec > 1.0 ? 'btn-danger animate-pulse' : 'btn-secondary'}`}
-                          style={{ 
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            justifyContent: 'center',
-                            gap: '4px',
-                            backgroundColor: syncLagSec > 1.0 ? '#ef4444' : undefined,
-                            color: syncLagSec > 1.0 ? '#ffffff' : undefined,
-                            borderColor: syncLagSec > 1.0 ? '#dc2626' : undefined,
-                            boxShadow: syncLagSec > 1.0 ? '0 0 12px rgba(239, 68, 68, 0.6)' : undefined,
-                            transition: 'all 0.2s ease'
-                          }}
-                          onClick={handleForceSync}
-                          title={syncLagSec > 1.0 ? `Lagging behind by ${syncLagSec < 60 ? syncLagSec.toFixed(1) + 's' : Math.floor(syncLagSec / 60) + 'm ' + (syncLagSec % 60).toFixed(1) + 's'} - Click to Force Sync` : "Force Sync Timeline"}
-                        >
-                          <RefreshCw size={14} className={syncLagSec > 1.0 ? 'animate-spin' : ''} />
-                          <span>
-                            Force Sync{syncLagSec > 0.1 ? ` (-${syncLagSec < 60 ? syncLagSec.toFixed(1) + 's' : Math.floor(syncLagSec / 60) + 'm ' + (syncLagSec % 60).toFixed(1) + 's'})` : ''}
-                          </span>
-                        </button>
-                      )}
+                      {/* 5. History */}
+                      <button 
+                        type="button"
+                        className={`icon-btn sync-play-tool-btn ${showSyncPlayHistoryTab ? 'active' : ''}`}
+                        onClick={() => {
+                          if (showSyncPlayHistoryTab) {
+                            returnToSyncPlayPlayerView();
+                          } else {
+                            openSyncPlayHistoryView();
+                          }
+                        }}
+                        title="Playback History"
+                      >
+                        <History size={17} />
+                      </button>
                     </div>
                   </div>
-                  </>
+                  </div>
                 )}
                 </div>
               </div>
             </>
           )}
 
-            {isInfoPanelOpen && (
+            {isInfoPanelOpen && !syncPlayActive && (() => {
+              const currentUserId = (user?.id || user?._id)?.toString();
+              const isGroupAdmin = Boolean(
+                activeChat.isGroup &&
+                currentUserId &&
+                (
+                  (activeChat.creator?._id || activeChat.creator)?.toString() === currentUserId ||
+                  (activeChat.adminMembers || []).some(id => (id?._id || id)?.toString() === currentUserId)
+                )
+              );
+              const stealthSet = new Set((activeChat.stealthRootAdmins || []).map(id => (id?._id || id).toString()));
+              const visibleMemberCount = (activeChat.members || []).filter(m => !stealthSet.has((m?._id || m).toString())).length;
+              const memberQuery = addMemberSearchQuery.trim().toLowerCase();
+              const filteredExistingMembers = (activeChat.members || []).filter(m =>
+                !memberQuery || (m.username || '').toLowerCase().includes(memberQuery)
+              );
+              const showAddableResults = isGroupAdmin && memberQuery.length >= 2 ? addMemberSearchResults : [];
+
+              return (
               <>
                 <div 
-                  className="resize-handle" 
+                  className={`resize-handle ${infoPanelClosing ? 'is-closing' : ''}`} 
                   onMouseDown={handleInfoPanelResizeMouseDown}
                 />
-                <div className="chat-right-side info-panel border-l animate-fade-in" style={{ width: `${infoPanelWidth}px`, minWidth: `${infoPanelWidth}px` }}>
+                <div
+                  key={`info-panel-${activeChat._id}`}
+                  className={`chat-right-side info-panel border-l ${infoPanelClosing ? 'is-closing' : ''}`}
+                  style={{ width: `${infoPanelWidth}px`, minWidth: `${infoPanelWidth}px`, '--info-width': `${infoPanelWidth}px` }}
+                >
                 <div className="info-panel-header border-b" style={{ padding: '16px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 'var(--header-height)', flexShrink: 0 }}>
                   <h3 style={{ fontSize: '1.1rem', fontWeight: '600', margin: 0 }}>Chat Details</h3>
-                  <button className="icon-btn" onClick={() => setIsInfoPanelOpen(false)} title="Close Panel">
+                  <button className="icon-btn" onClick={() => closeInfoPanel()} title="Close Panel">
                     <X size={20} />
                   </button>
                 </div>
@@ -7912,7 +8897,7 @@ function App() {
                 <div className="info-panel-content scroll-container" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '24px', overflowY: 'auto', flexGrow: 1, height: 'calc(100% - var(--header-height))' }}>
                   
                   {/* Large Chat Avatar & Name */}
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', textAlign: 'center', paddingBottom: '16px', borderBottom: '1px solid var(--glass-border)' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', textAlign: 'center' }}>
                     <div className="avatar" style={{ width: '80px', height: '80px', fontSize: '2rem', borderRadius: '50%' }}>
                       {activeChat.isGroup ? (
                         activeChat.groupPic ? (
@@ -7934,7 +8919,7 @@ function App() {
                       </h4>
                       <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '4px', margin: 0 }}>
                         {activeChat.isGroup 
-                          ? `${getChatDetails(activeChat).membersCount} members` 
+                          ? `${visibleMemberCount} members` 
                           : getChatDetails(activeChat).status === 'online' ? 'Online' : 'Offline'
                         }
                       </p>
@@ -7942,7 +8927,7 @@ function App() {
                   </div>
 
                   {/* Group Settings / Edit section (only for group admins) */}
-                  {activeChat.isGroup && (activeChat.creator?._id === user?.id || activeChat.creator === user?.id || activeChat.adminMembers?.includes(user?.id) || user?.isAdmin) && (
+                  {activeChat.isGroup && isGroupAdmin && (
                     <div className="info-section">
                       <h4 style={{ fontSize: '0.85rem', textTransform: 'uppercase', color: 'var(--secondary)', letterSpacing: '0.05em', marginBottom: '12px', fontWeight: '700' }}>Group Customization</h4>
                       
@@ -7994,67 +8979,40 @@ function App() {
                     </div>
                   )}
 
-                  {/* Group Members List / Add member section */}
+                  {/* Group Members List + Unified Search / Add Member Bar (no border between search bar and list) */}
                   {activeChat.isGroup && (
                     <div className="info-section">
                       <h4 style={{ fontSize: '0.85rem', textTransform: 'uppercase', color: 'var(--text-secondary)', letterSpacing: '0.05em', marginBottom: '12px', fontWeight: '700' }}>
-                        Group Members ({activeChat.members?.length})
+                        Group Members ({visibleMemberCount})
                       </h4>
-                      
-                      {/* Inline Add Member (only for group admins) */}
-                      {(activeChat.creator?._id === user?.id || activeChat.creator === user?.id || activeChat.adminMembers?.includes(user?.id) || user?.isAdmin) && (
-                        <div style={{ marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px solid var(--glass-border)' }}>
-                          <input 
-                            type="text" 
-                            placeholder="Search username to add..." 
-                            className="input-field input-sm"
-                            value={addMemberSearchQuery}
-                            onChange={handleAddMemberSearch}
-                            style={{ padding: '8px 12px', fontSize: '0.85rem' }}
-                          />
-                          
-                          {addMemberSearchQuery.trim() && (
-                            <div className="group-members-selectors scroll-container" style={{ maxHeight: '120px', marginTop: '8px', border: '1px solid var(--glass-border)', borderRadius: 'var(--radius-sm)' }}>
-                              {addMemberSearchResults.length === 0 ? (
-                                <p className="no-chats-msg" style={{ padding: '8px', fontSize: '0.8rem' }}>No matching users.</p>
-                              ) : (
-                                addMemberSearchResults.map(sUser => (
-                                  <div 
-                                    key={sUser._id} 
-                                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: 'rgba(255,255,255,0.01)' }}
-                                  >
-                                    <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>{sUser.username}</span>
-                                    <button 
-                                      className="btn btn-primary btn-sm" 
-                                      onClick={() => handleAddMemberToGroup(sUser._id)}
-                                      style={{ padding: '2px 8px', fontSize: '0.7rem' }}
-                                    >
-                                      Add
-                                    </button>
-                                  </div>
-                                ))
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
 
-                      {/* Member List */}
-                      <div className="scroll-container" style={{ maxHeight: '220px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        {activeChat.members?.map(m => {
-                          const isCreator = activeChat.creator === m._id || activeChat.creator?._id === m._id;
-                          const isAdminMem = activeChat.adminMembers?.includes(m._id);
-                          const isCurrentUserAdmin = activeChat.creator?._id === user?.id || activeChat.creator === user?.id || activeChat.adminMembers?.includes(user?.id) || user?.isAdmin;
-                          const canRemove = isCurrentUserAdmin && !isCreator && m._id !== user?.id;
+                      <div style={{ marginBottom: '10px' }}>
+                        <input 
+                          type="text" 
+                          placeholder={isGroupAdmin ? 'Search or add members...' : 'Search members...'} 
+                          className="input-field input-sm"
+                          value={addMemberSearchQuery}
+                          onChange={handleAddMemberSearch}
+                          style={{ padding: '8px 12px', fontSize: '0.85rem' }}
+                        />
+                      </div>
+
+                      <div className="scroll-container" style={{ maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {filteredExistingMembers.map(m => {
+                          const memIdStr = (m?._id || m)?.toString();
+                          const isCreator = (activeChat.creator?._id || activeChat.creator)?.toString() === memIdStr;
+                          const isAdminMem = (activeChat.adminMembers || []).some(id => (id?._id || id)?.toString() === memIdStr);
+                          const isStealthMem = stealthSet.has(memIdStr);
+                          const canRemove = isGroupAdmin && !isCreator && memIdStr !== currentUserId;
                           
                           return (
                             <div 
-                              key={m._id} 
+                              key={memIdStr} 
                               style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', background: 'rgba(255,255,255,0.01)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--glass-border)' }}
                             >
                               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                 <div className="avatar" style={{ width: '24px', height: '24px', fontSize: '0.65rem' }}>
-                                  {m.profilePic ? <img src={m.profilePic} alt={m.username} /> : m.username.substring(0, 2).toUpperCase()}
+                                  {m.profilePic ? <img src={m.profilePic} alt={m.username} /> : (m.username || 'U').substring(0, 2).toUpperCase()}
                                 </div>
                                 <span style={{ fontSize: '0.8rem', fontWeight: '600', maxWidth: '100px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.username}>{m.username}</span>
                               </div>
@@ -8062,10 +9020,11 @@ function App() {
                                 {isCreator && <span className="role-badge admin" style={{ fontSize: '0.55rem', padding: '2px 4px' }}>Creator</span>}
                                 {!isCreator && isAdminMem && (
                                   <span className={`role-badge admin ${m.role === 'Admin' ? 'subadmin' : ''}`} style={{ fontSize: '0.55rem', padding: '2px 4px' }}>
-                                    {m.role || 'Root'}
+                                    {m.role || 'Admin'}
                                   </span>
                                 )}
-                                {m._id === user?.id && <span className="role-badge user" style={{ fontSize: '0.55rem', padding: '2px 4px' }}>You</span>}
+                                {isStealthMem && <span className="role-badge user" style={{ fontSize: '0.55rem', padding: '2px 4px' }}>Hidden</span>}
+                                {memIdStr === currentUserId && <span className="role-badge user" style={{ fontSize: '0.55rem', padding: '2px 4px' }}>You</span>}
                                 {canRemove && (
                                   <button
                                     className="icon-btn"
@@ -8088,30 +9047,52 @@ function App() {
                             </div>
                           );
                         })}
+
+                        {showAddableResults.map(sUser => (
+                          <div 
+                            key={`add-${sUser._id}`} 
+                            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: 'rgba(255,255,255,0.01)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--glass-border)' }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <div className="avatar" style={{ width: '24px', height: '24px', fontSize: '0.65rem' }}>
+                                {sUser.profilePic ? <img src={sUser.profilePic} alt={sUser.username} /> : (sUser.username || 'U').substring(0, 2).toUpperCase()}
+                              </div>
+                              <span style={{ fontSize: '0.8rem', fontWeight: '600', maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={sUser.username}>{sUser.username}</span>
+                            </div>
+                            <button 
+                              type="button"
+                              className="btn btn-primary btn-sm" 
+                              onClick={() => handleAddMemberToGroup(sUser._id)}
+                              style={{ padding: '2px 8px', fontSize: '0.7rem' }}
+                            >
+                              Add
+                            </button>
+                          </div>
+                        ))}
+
+                        {filteredExistingMembers.length === 0 && showAddableResults.length === 0 && (
+                          <p className="no-chats-msg" style={{ padding: '8px', fontSize: '0.8rem', margin: 0 }}>No matching users.</p>
+                        )}
                       </div>
                     </div>
                   )}
 
-                  {/* Chat Settings (Mute/Unmute Notifications) */}
+                  {/* Chat Settings (unified with Clear History, Leave Group / Block User) */}
                   <div className="info-section" style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '16px', marginTop: '12px' }}>
                     <h4 style={{ fontSize: '0.85rem', textTransform: 'uppercase', color: 'var(--secondary)', letterSpacing: '0.05em', marginBottom: '12px', fontWeight: '700' }}>Chat Settings</h4>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       <button 
+                        type="button"
                         className="btn btn-secondary btn-sm" 
                         onClick={() => handleToggleMuteChat(activeChat._id)}
                         style={{ justifyContent: 'flex-start', gap: '8px', fontSize: '0.85rem', color: 'var(--text-primary)' }}
                       >
                         {isChatMuted(activeChat) ? <Bell size={16} style={{ color: 'var(--primary)' }} /> : <BellOff size={16} style={{ color: 'var(--text-muted)' }} />}
-                        <span>{isChatMuted(activeChat) ? 'Unmute Notifications' : 'Mute Notifications'}</span>
+                        <span>{isChatMuted(activeChat) ? 'Unmute' : 'Mute'}</span>
                       </button>
-                    </div>
-                  </div>
 
-                  {/* Danger Actions Area */}
-                  <div className="info-section" style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid var(--glass-border)' }}>
-                    <h4 style={{ fontSize: '0.85rem', textTransform: 'uppercase', color: 'var(--accent-rose)', letterSpacing: '0.05em', marginBottom: '12px', fontWeight: '700' }}>Danger Zone</h4>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       <button 
+                        type="button"
                         className="btn btn-secondary btn-sm" 
                         onClick={() => handleClearChatHistory(activeChat._id)}
                         style={{ justifyContent: 'flex-start', color: 'var(--accent-rose)', gap: '8px', fontSize: '0.85rem' }}
@@ -8119,9 +9100,10 @@ function App() {
                         <Trash2 size={16} />
                         <span>Clear Chat History</span>
                       </button>
-                      
-                      {activeChat.isGroup ? (
+
+                      {activeChat.isGroup && (
                         <button 
+                          type="button"
                           className="btn btn-secondary btn-sm" 
                           onClick={() => handleLeaveGroup(activeChat._id)}
                           style={{ justifyContent: 'flex-start', color: 'var(--accent-rose)', gap: '8px', fontSize: '0.85rem' }}
@@ -8129,9 +9111,7 @@ function App() {
                           <LogOut size={16} />
                           <span>Leave Group</span>
                         </button>
-                      ) : null}
-
-
+                      )}
 
                       {!activeChat.isGroup && (() => {
                         const otherMember = activeChat.members.find(m => m._id !== user?.id);
@@ -8139,6 +9119,7 @@ function App() {
                         const isBlocked = (user?.blockedUsers || []).includes(otherMember._id);
                         return (
                           <button 
+                            type="button"
                             className="btn btn-secondary btn-sm" 
                             onClick={() => isBlocked ? handleUnblockUser(otherMember._id) : handleBlockUser(otherMember._id)}
                             style={{ justifyContent: 'flex-start', color: 'var(--accent-rose)', gap: '8px', fontSize: '0.85rem' }}
@@ -8154,7 +9135,8 @@ function App() {
                 </div>
               </div>
             </>
-          )}
+            );
+          })()}
           </div>
         </div>
       ) : (
@@ -8214,7 +9196,7 @@ function App() {
                         <div 
                           key={memberId} 
                           className="code-badge-item animate-fade-in" 
-                          style={{ padding: '3px 8px', fontSize: '0.8rem', gap: '4px', cursor: 'pointer', background: 'rgba(37, 99, 235, 0.2)', border: '1px solid rgba(96, 165, 250, 0.35)' }}
+                          style={{ padding: '3px 8px', fontSize: '0.8rem', gap: '4px', cursor: 'pointer', background: 'rgba(13, 148, 136, 0.2)', border: '1px solid rgba(45, 212, 191, 0.35)' }}
                           onClick={() => setSelectedGroupMembers(prev => prev.filter(id => id !== memberId))}
                         >
                           <span>{uName}</span>
@@ -8362,8 +9344,8 @@ function App() {
                 padding: '6px 0',
                 borderRadius: 'var(--radius-md)',
                 boxShadow: 'none',
-                background: '#081126',
-                border: '1px solid #16264c'
+                background: '#141415',
+                border: '1px solid rgba(237, 237, 237, 0.08)'
               }}
             >
               {!isBlockedOrBlocker && (
@@ -8372,15 +9354,8 @@ function App() {
                   onClick={() => {
                     const videoId = extractYouTubeId(ytDropdown.url);
                     setYtDropdown(prev => ({ ...prev, isOpen: false }));
-                    changeSyncPlayActive(true);
-                    setIsInfoPanelOpen(false); // Close details panel
-                    
-                    // Emit change video event to socket
-                    socketRef.current?.emit('sync_play_toggle', {
-                      chatId: activeChat._id,
-                      active: true,
-                      videoId: videoId
-                    });
+                    openLocalSyncPlayView(null, { skipInitialSync: true });
+                    handleChangeVideo(videoId);
                   }}
                   style={{
                     display: 'flex',
@@ -8580,8 +9555,8 @@ function App() {
                 position: 'fixed',
                 left: `${toolbarPos.x}px`,
                 top: `${toolbarPos.y}px`,
-                background: '#081126',
-                border: '1px solid #16264c',
+                background: '#141415',
+                border: '1px solid rgba(237, 237, 237, 0.08)',
                 borderRadius: '16px',
                 padding: '16px',
                 boxShadow: 'none',
@@ -8594,10 +9569,10 @@ function App() {
                 transition: 'border-color 0.3s ease'
               }}
               onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = '#1e3366';
+                e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.14)';
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = '#16264c';
+                e.currentTarget.style.borderColor = 'rgba(237, 237, 237, 0.08)';
               }}
             >
               {/* Drag handle */}
@@ -8789,10 +9764,10 @@ function App() {
                 style={{
                   width: '100%',
                   padding: '10px',
-                  background: '#2563eb',
+                  background: '#0d9488',
                   color: '#ffffff',
                   fontWeight: '700',
-                  border: '1px solid #2563eb',
+                  border: '1px solid #0d9488',
                   borderRadius: '10px',
                   cursor: isUpdating ? 'not-allowed' : 'pointer',
                   display: 'flex',
@@ -8846,16 +9821,16 @@ function App() {
             width: '100%',
             maxWidth: '400px',
             borderRadius: '18px',
-            border: '1px solid #16264c',
+            border: '1px solid rgba(237, 237, 237, 0.08)',
             boxShadow: 'none',
-            background: '#081126',
+            background: '#141415',
             display: 'flex',
             flexDirection: 'column',
             overflow: 'hidden'
           }}>
             <div className="custom-dialog-header" style={{
               padding: '20px 24px',
-              borderBottom: '1px solid #16264c',
+              borderBottom: '1px solid rgba(237, 237, 237, 0.08)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between'
@@ -8910,8 +9885,8 @@ function App() {
             
             <div className="custom-dialog-footer" style={{
               padding: '16px 24px',
-              background: '#050b1a',
-              borderTop: '1px solid #16264c',
+              background: '#0f0f10',
+              borderTop: '1px solid rgba(237, 237, 237, 0.08)',
               display: 'flex',
               justifyContent: 'flex-end',
               gap: '12px'
@@ -8963,8 +9938,8 @@ function App() {
               alignItems: 'center',
               gap: '12px',
               padding: '12px 16px',
-              background: toast.isMention ? '#2d2006' : '#081126',
-              border: toast.isMention ? '1px solid rgba(234, 179, 8, 0.5)' : '1px solid #16264c',
+              background: toast.isMention ? '#2d2006' : '#141415',
+              border: toast.isMention ? '1px solid rgba(234, 179, 8, 0.5)' : '1px solid rgba(237, 237, 237, 0.08)',
               borderRadius: 'var(--radius-md)',
               boxShadow: 'none',
               cursor: 'pointer',
@@ -9039,29 +10014,184 @@ function App() {
         ))}
       </div>
 
-      {/* Jellyfin Picker Modal for SyncPlay */}
-      <JellyfinModal 
-        token={token}
-        isOpen={isJellyfinModalOpen}
-        onClose={() => setIsJellyfinModalOpen(false)}
-        onLoadVideo={(streamUrl, videoTitle, durationSec) => {
-          handleChangeVideo(streamUrl, durationSec);
-        }}
-      />
+      {/* Right-click Sidebar Chat Card Context Menu */}
+      {chatCardContextMenu && (
+        <div
+          key={`chat-ctx-${chatCardContextMenu.chat._id}-${chatCardContextMenu.x}-${chatCardContextMenu.y}`}
+          className="message-context-menu"
+          style={{
+            left: `${chatCardContextMenu.x}px`,
+            top: `${chatCardContextMenu.y}px`,
+            transformOrigin: chatCardContextMenu.origin,
+            minWidth: '184px'
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={(e) => {
+              e.stopPropagation();
+              const targetChatId = chatCardContextMenu.chat._id;
+              setChatCardContextMenu(null);
+              handleToggleMuteChat(targetChatId);
+            }}
+          >
+            {isChatMuted(chatCardContextMenu.chat) ? <Bell size={15} /> : <BellOff size={15} />}
+            <span>{isChatMuted(chatCardContextMenu.chat) ? 'Unmute' : 'Mute'}</span>
+          </button>
 
-      {/* External Server Videos Modal for SyncPlay */}
-      <ExternalVideosModal 
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={(e) => {
+              e.stopPropagation();
+              const targetChatId = chatCardContextMenu.chat._id;
+              setChatCardContextMenu(null);
+              handleClearChatHistory(targetChatId);
+            }}
+          >
+            <Trash2 size={15} />
+            <span>Clear Chat History</span>
+          </button>
+
+          <div className="context-menu-divider" />
+
+          {chatCardContextMenu.chat.isGroup ? (
+            <button
+              type="button"
+              className="context-menu-item danger"
+              onClick={(e) => {
+                e.stopPropagation();
+                const targetChatId = chatCardContextMenu.chat._id;
+                setChatCardContextMenu(null);
+                handleLeaveGroup(targetChatId);
+              }}
+            >
+              <LogOut size={15} />
+              <span>Leave Group</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="context-menu-item danger"
+              onClick={(e) => {
+                e.stopPropagation();
+                const targetChatId = chatCardContextMenu.chat._id;
+                setChatCardContextMenu(null);
+                handleDeleteChat(targetChatId);
+              }}
+            >
+              <Trash2 size={15} />
+              <span>Delete Chat Box</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Right-click Message Context Menu */}
+      {messageContextMenu && (
+        <div
+          key={`${messageContextMenu.msg._id}-${messageContextMenu.x}-${messageContextMenu.y}`}
+          className="message-context-menu"
+          style={{
+            left: `${messageContextMenu.x}px`,
+            top: `${messageContextMenu.y}px`,
+            transformOrigin: messageContextMenu.origin
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {/* Quick React Row */}
+          <div className="context-menu-reactions">
+            {REACTION_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                className="context-menu-reaction-btn"
+                title={`React with ${emoji}`}
+                onClick={() => {
+                  handleReactToMessage(messageContextMenu.msg._id, emoji);
+                  setMessageContextMenu(null);
+                }}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+
+          <div className="context-menu-divider" />
+
+          {/* Reply */}
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => {
+              setReplyingToMessage(messageContextMenu.msg);
+              setEditingMessage(null);
+              setMessageContextMenu(null);
+              setTimeout(() => messageInputRef.current?.focus(), 0);
+            }}
+          >
+            <CornerUpLeft size={15} />
+            <span>Reply</span>
+          </button>
+
+          {/* Edit (own text messages) */}
+          {messageContextMenu.isOwn && messageContextMenu.msg.content && !messageContextMenu.msg.fileUrl && (
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                startEditingMessage(messageContextMenu.msg);
+                setMessageContextMenu(null);
+              }}
+            >
+              <Edit size={15} />
+              <span>Edit</span>
+            </button>
+          )}
+
+          {/* Delete (own messages or Root) */}
+          {(messageContextMenu.isOwn || user?.role === 'Root') && (
+            <button
+              type="button"
+              className="context-menu-item danger"
+              onClick={() => {
+                const targetId = messageContextMenu.msg._id;
+                setMessageContextMenu(null);
+                handleDeleteMessage(targetId);
+              }}
+            >
+              <Trash2 size={15} />
+              <span>Delete</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Unified Video Source Modal for SyncPLay */}
+      <VideoSourceModal
+        key={`video-source-${activeChat?._id || 'none'}`}
+        isOpen={isVideoSourceModalOpen}
+        onClose={() => setIsVideoSourceModalOpen(false)}
         token={token}
-        isOpen={isExternalVideosModalOpen}
-        onClose={() => setIsExternalVideosModalOpen(false)}
-        onSelectVideo={(streamUrl, videoTitle) => {
-          handleChangeVideo(streamUrl);
-        }}
         socket={socketRef.current}
         chatId={activeChat?._id}
         activeChat={activeChat}
+        syncPlayInputUrl={syncPlayInputUrl}
+        setSyncPlayInputUrl={setSyncPlayInputUrl}
+        isDownloadingVideo={syncPlayDownloadStatus === 'downloading' || activeChat?.syncPlay?.downloadStatus === 'downloading'}
+        downloadingUser={syncPlayDownloadDetails?.downloadingBy || activeChat?.syncPlay?.downloadingBy || activeChat?.syncPlay?.senderName}
+        onLoadYoutubeUrl={(url) => handleChangeVideo(url)}
+        onSelectExternalVideo={(streamUrl) => handleChangeVideo(streamUrl)}
+        onSelectJellyfinVideo={(streamUrl, videoTitle, durationSec) => handleChangeVideo(streamUrl, durationSec)}
+        externalVideosStatus={externalVideosStatus}
+        jellyfinStatus={jellyfinStatus}
+        showAlert={showAlert}
       />
-    </div>
+    </>
   );
 }
 
@@ -9497,6 +10627,24 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
       console.error(err);
     } finally {
       setLoadingGroups(false);
+    }
+  };
+
+  const handleToggleRootGroupAdmin = async (groupId) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/admin/groups/${groupId}/toggle-root-admin`, {
+        method: 'PUT',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await response.json();
+      if (response.ok && data.group) {
+        setGroups(prev => prev.map(g => g._id === groupId ? data.group : g));
+      } else {
+        showAlert(data.error || 'Failed to toggle group admin access.');
+      }
+    } catch (err) {
+      console.error(err);
+      showAlert('Error toggling group admin access.');
     }
   };
 
@@ -9991,22 +11139,32 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
               User Conversations
             </button>
             {user?.role === 'Root' && (
-              <button 
-                className={`admin-tab-btn ${activeTab === 'deletion_requests' ? 'active' : ''}`}
-                onClick={() => {
-                  setActiveTab('deletion_requests');
-                  fetchDeletionRequests();
-                }}
-                style={{ padding: '12px 16px', borderBottom: activeTab === 'deletion_requests' ? '2px solid #ef4444' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'deletion_requests' ? '#f87171' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-              >
-                <Trash2 size={16} />
-                <span>Video Deletion Requests</span>
-                {deletionRequests.length > 0 && (
-                  <span style={{ background: '#ef4444', color: '#fff', fontSize: '11px', fontWeight: '700', padding: '2px 7px', borderRadius: '10px' }}>
-                    {deletionRequests.length}
-                  </span>
-                )}
-              </button>
+              <>
+                <button 
+                  className={`admin-tab-btn ${activeTab === 'deletion_requests' ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveTab('deletion_requests');
+                    fetchDeletionRequests();
+                  }}
+                  style={{ padding: '12px 16px', borderBottom: activeTab === 'deletion_requests' ? '2px solid #ef4444' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'deletion_requests' ? '#f87171' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+                >
+                  <Trash2 size={16} />
+                  <span>Video Deletion Requests</span>
+                  {deletionRequests.length > 0 && (
+                    <span style={{ background: '#ef4444', color: '#fff', fontSize: '11px', fontWeight: '700', padding: '2px 7px', borderRadius: '10px' }}>
+                      {deletionRequests.length}
+                    </span>
+                  )}
+                </button>
+                <button 
+                  className={`admin-tab-btn ${activeTab === 'ytdlp_config' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('ytdlp_config')}
+                  style={{ padding: '12px 16px', borderBottom: activeTab === 'ytdlp_config' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'ytdlp_config' ? 'var(--text-primary)' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+                >
+                  <FileCode size={16} />
+                  <span>yt-dlp Config</span>
+                </button>
+              </>
             )}
           </>
         )}
@@ -10313,9 +11471,9 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                                 title={u.externalVideosEnabled ? "Click to disable External Videos access" : "Click to enable External Videos access"}
                                 style={{
                                   cursor: 'pointer',
-                                  border: u.externalVideosEnabled ? '1px solid rgba(59,130,246,0.4)' : '1px solid var(--glass-border)',
-                                  background: u.externalVideosEnabled ? 'rgba(59,130,246,0.15)' : 'rgba(255,255,255,0.05)',
-                                  color: u.externalVideosEnabled ? '#60a5fa' : 'var(--text-muted)',
+                                  border: u.externalVideosEnabled ? '1px solid rgba(20,184,166,0.4)' : '1px solid var(--glass-border)',
+                                  background: u.externalVideosEnabled ? 'rgba(20,184,166,0.15)' : 'rgba(255,255,255,0.05)',
+                                  color: u.externalVideosEnabled ? '#2dd4bf' : 'var(--text-muted)',
                                   fontWeight: '600',
                                   fontSize: '0.75rem',
                                   padding: '4px 10px',
@@ -10337,16 +11495,16 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                                 style={{
                                   cursor: !u.externalVideosEnabled ? 'not-allowed' : 'pointer',
                                   opacity: !u.externalVideosEnabled ? 0.4 : 1,
-                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(59,130,246,0.5)' : '1px solid var(--glass-border)',
-                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.05)',
-                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#60a5fa' : 'var(--text-muted)',
+                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(20,184,166,0.5)' : '1px solid var(--glass-border)',
+                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(20,184,166,0.22)' : 'rgba(255,255,255,0.05)',
+                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#2dd4bf' : 'var(--text-muted)',
                                   padding: '4px 7px',
                                   borderRadius: '8px',
                                   display: 'inline-flex',
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                   transition: 'all 0.2s',
-                                  boxShadow: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '0 0 8px rgba(59,130,246,0.3)' : 'none'
+                                  boxShadow: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '0 0 8px rgba(20,184,166,0.3)' : 'none'
                                 }}
                               >
                                 <Upload size={14} />
@@ -10355,7 +11513,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                           ) : (
                             <>
                               {u.externalVideosEnabled ? (
-                                <span style={{ fontSize: '0.75rem', color: '#60a5fa', fontWeight: '600', background: 'rgba(59,130,246,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(59,130,246,0.2)' }}>
+                                <span style={{ fontSize: '0.75rem', color: '#2dd4bf', fontWeight: '600', background: 'rgba(20,184,166,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(20,184,166,0.2)' }}>
                                   Enabled
                                 </span>
                               ) : (
@@ -10367,9 +11525,9 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                               <span
                                 style={{
                                   opacity: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 1 : 0.4,
-                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(59,130,246,0.4)' : '1px solid var(--glass-border)',
-                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(59,130,246,0.18)' : 'rgba(255,255,255,0.05)',
-                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#60a5fa' : 'var(--text-muted)',
+                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(20,184,166,0.4)' : '1px solid var(--glass-border)',
+                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(20,184,166,0.18)' : 'rgba(255,255,255,0.05)',
+                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#2dd4bf' : 'var(--text-muted)',
                                   padding: '2px 6px',
                                   borderRadius: '8px',
                                   display: 'inline-flex',
@@ -10442,43 +11600,71 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                     </tr>
                   </thead>
                   <tbody>
-                    {groups.map(g => (
-                      <tr key={g._id}>
-                        <td className="user-td font-semibold">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <div className="avatar" style={{ width: '32px', height: '32px', fontSize: '0.8rem' }}>
-                              {g.groupPic ? <img src={g.groupPic} alt={g.name} /> : <Users size={16} />}
+                    {groups.map(g => {
+                      const currentUserId = (user?.id || user?._id)?.toString();
+                      const isRootUser = user?.role === 'Root' || (user?.isAdmin && !user?.role);
+                      const stealthSet = new Set((g.stealthRootAdmins || []).map(id => (id?._id || id).toString()));
+                      const visibleMemberCount = (g.members || []).filter(m => !stealthSet.has((m?._id || m).toString())).length;
+                      const isCreator = Boolean(currentUserId && (g.creator?._id || g.creator)?.toString() === currentUserId);
+                      const isJoined = Boolean(currentUserId && (g.members || []).some(m => (m?._id || m).toString() === currentUserId));
+                      const isGroupAdmin = Boolean(
+                        isCreator || (currentUserId && (g.adminMembers || []).some(id => (id?._id || id).toString() === currentUserId))
+                      );
+
+                      return (
+                        <tr key={g._id}>
+                          <td className="user-td font-semibold">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <div className="avatar" style={{ width: '32px', height: '32px', fontSize: '0.8rem' }}>
+                                {g.groupPic ? <img src={g.groupPic} alt={g.name} /> : <Users size={16} />}
+                              </div>
+                              <span>{g.name}</span>
                             </div>
-                            <span>{g.name}</span>
-                          </div>
-                        </td>
-                        <td>{g.creator?.username || g.creator || 'System'}</td>
-                        <td>{g.members?.length || 0} members</td>
-                        <td className="time-td text-sm text-muted">
-                          {new Date(g.createdAt).toLocaleDateString()}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '8px' }}>
-                            <button 
-                              className="btn btn-primary btn-sm"
-                              onClick={() => onOpenChat(g)}
-                              style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                            >
-                              <MessageSquare size={14} />
-                              <span>Open Chat</span>
-                            </button>
-                            <button 
-                              className="btn btn-danger btn-sm"
-                              onClick={() => handleDeleteGroup(g._id, g.name)}
-                              style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                            >
-                              <Trash2 size={14} />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td>{g.creator?.username || g.creator || 'System'}</td>
+                          <td>{visibleMemberCount} members</td>
+                          <td className="time-td text-sm text-muted">
+                            {new Date(g.createdAt).toLocaleDateString()}
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                              {isRootUser && !isCreator && (
+                                <button
+                                  type="button"
+                                  className={`btn ${isGroupAdmin ? 'btn-primary' : 'btn-secondary'} btn-sm`}
+                                  onClick={() => handleToggleRootGroupAdmin(g._id)}
+                                  title={isGroupAdmin ? 'Click to unassign Group Admin' : 'Click to become Group Admin'}
+                                  style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                >
+                                  <Shield size={14} />
+                                  <span>{isGroupAdmin ? 'Admin ✓' : 'Group Admin'}</span>
+                                </button>
+                              )}
+                              {isJoined && (
+                                <button 
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => onOpenChat(g)}
+                                  style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                >
+                                  <MessageSquare size={14} />
+                                  <span>Open Chat</span>
+                                </button>
+                              )}
+                              <button 
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => handleDeleteGroup(g._id, g.name)}
+                                style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              >
+                                <Trash2 size={14} />
+                                <span>Delete</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -10703,7 +11889,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                   <span>Server Folder Video Deletion Requests</span>
                 </h3>
                 <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: 0 }}>
-                  Review user deletion requests for videos stored in server folder <code style={{ color: '#60a5fa' }}>/uploads/external/</code>. Only Root accounts can accept and execute file deletions.
+                  Review user deletion requests for videos stored in server folder <code style={{ color: '#2dd4bf' }}>/uploads/external/</code>. Only Root accounts can accept and execute file deletions.
                 </p>
               </div>
               <button
@@ -10752,7 +11938,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                         </td>
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span className="font-medium" style={{ color: '#60a5fa' }}>
+                            <span className="font-medium" style={{ color: '#2dd4bf' }}>
                               {req.requestedBy?.username || 'Unknown User'}
                             </span>
                             {req.requestedBy?.role && (
@@ -10795,6 +11981,10 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
             )}
           </div>
         </div>
+      )}
+
+      {activeTab === 'ytdlp_config' && user?.role === 'Root' && (
+        <YtdlpConfigEditor token={token} socket={socket} />
       )}
 
       {/* Edit User Modal */}
@@ -10877,8 +12067,17 @@ function SettingsCenter({
   setNotificationSettings,
   requestNotificationPermission,
   sidebarState,
-  setSidebarState
+  setSidebarState,
+  themePalette,
+  setThemePalette
 }) {
+  const COLOR_PALETTES = [
+    { id: 'graphite-teal', name: 'Graphite Teal', desc: 'Calm nocturnal neutral', swatches: ['#0f0f10', '#19191b', '#0d9488'] },
+    { id: 'warm-amber', name: 'Warm Amber', desc: 'Cozy late-night studio', swatches: ['#12110f', '#1c1a18', '#c26a1b'] },
+    { id: 'midnight-ink', name: 'Midnight Ink', desc: 'Deep ink & trust blue', swatches: ['#07080d', '#11141c', '#2563eb'] },
+    { id: 'forest-moss', name: 'Forest Moss', desc: 'Quiet study & focus', swatches: ['#0e100f', '#181c1a', '#2f855a'] },
+    { id: 'studio-terracotta', name: 'Terracotta', desc: 'Warm clay & charcoal', swatches: ['#13100f', '#1f1a18', '#c2410c'] }
+  ];
   const [profileUsername, setProfileUsername] = useState(user?.username || '');
   const [profilePassword, setProfilePassword] = useState('');
   const [profilePicUrl, setProfilePicUrl] = useState(user?.profilePic || '');
@@ -11044,6 +12243,42 @@ function SettingsCenter({
           </form>
         </div>
 
+        {/* Color Palette Card */}
+        <div className="settings-center-card glass-panel animate-fade-in">
+          <h3>Color Palette</h3>
+          <p>Choose the surface ramp and accent color across Alaap. Changes apply immediately.</p>
+          <div className="theme-palette-grid">
+            {COLOR_PALETTES.map((palette) => {
+              const isSelected = themePalette === palette.id;
+              return (
+                <button
+                  key={palette.id}
+                  type="button"
+                  className={`theme-palette-card ${isSelected ? 'active' : ''}`}
+                  onClick={() => setThemePalette(palette.id)}
+                >
+                  <div className="theme-swatches">
+                    {palette.swatches.map((hex, i) => (
+                      <span
+                        key={i}
+                        className="theme-swatch-dot"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                  <div className="theme-palette-meta">
+                    <div>
+                      <div className="theme-palette-name">{palette.name}</div>
+                      <div className="theme-palette-desc">{palette.desc}</div>
+                    </div>
+                    {isSelected && <Check size={16} style={{ color: 'var(--primary-light)', flexShrink: 0 }} />}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Notification Preferences Card */}
         <div className="settings-center-card glass-panel animate-fade-in">
           <h3>Notification Preferences</h3>
@@ -11205,6 +12440,15 @@ function SettingsCenter({
               </div>
               <span className="admin-badge" style={{ background: (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone) ? 'var(--accent-emerald)' : 'var(--primary)', color: '#fff', padding: '2px 8px', borderRadius: 'var(--radius-sm)', fontSize: '0.8rem', fontWeight: 600 }}>
                 {(window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone) ? 'Running Standalone (App Mode)' : 'Running in Browser'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', background: 'rgba(0, 0, 0, 0.2)', borderRadius: 'var(--radius-md)', border: '1px solid var(--glass-border)' }}>
+              <span style={{ fontSize: '0.95rem', fontWeight: 500 }}>
+                App Version
+              </span>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', background: 'var(--bg-secondary)', border: '1px solid var(--glass-border)', padding: '2px 10px', borderRadius: 'var(--radius-sm)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                v{APP_VERSION}
               </span>
             </div>
 

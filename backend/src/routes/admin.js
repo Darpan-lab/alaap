@@ -11,6 +11,8 @@ import VideoDeletionRequest from '../models/VideoDeletionRequest.js';
 import ExternalVideo from '../models/ExternalVideo.js';
 import { auth, adminAuth } from '../middleware/auth.js';
 import { clearJellyfinCache } from './jellyfin.js';
+import { readRawYtdlpConfig, saveYtdlpConfig, validateYtdlpConfig } from '../config/ytdlpConfig.js';
+import { sanitizeChatForUser, emitSanitizedGroupUpdate } from './chats.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -370,6 +372,71 @@ router.put('/video-deletion-requests/:requestId/reject', auth, adminAuth, async 
   }
 });
 
+// Get raw ytdlp-config.json for live editing (Root only)
+router.get('/ytdlp-config', auth, adminAuth, async (req, res) => {
+  try {
+    const isRoot = req.user.role === 'Root' || (req.user.isAdmin && !req.user.role);
+    if (!isRoot) {
+      return res.status(403).json({ error: 'Only Root users can access yt-dlp configuration.' });
+    }
+
+    const data = readRawYtdlpConfig();
+    res.json({
+      success: true,
+      content: data.content,
+      filename: data.filename,
+      lastModified: data.lastModified
+    });
+  } catch (error) {
+    console.error('Fetch yt-dlp Config Error:', error);
+    res.status(500).json({ error: 'Failed to read ytdlp-config.json.' });
+  }
+});
+
+// Save ytdlp-config.json live (Root only)
+router.put('/ytdlp-config', auth, adminAuth, async (req, res) => {
+  try {
+    const isRoot = req.user.role === 'Root' || (req.user.isAdmin && !req.user.role);
+    if (!isRoot) {
+      return res.status(403).json({ error: 'Only Root users can edit yt-dlp configuration.' });
+    }
+
+    const { content } = req.body;
+    if (typeof content !== 'string' || !content.trim()) {
+      return res.status(400).json({ error: 'Configuration content cannot be empty.' });
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(content);
+    } catch (parseErr) {
+      return res.status(400).json({ error: `Invalid JSON syntax: ${parseErr.message}` });
+    }
+
+    const validationError = validateYtdlpConfig(parsed);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+
+    const result = saveYtdlpConfig(content);
+
+    if (req.io) {
+      req.io.emit('ytdlp_config_updated', { lastModified: result.lastModified });
+    }
+
+    res.json({
+      success: true,
+      message: 'ytdlp-config.json saved successfully.',
+      content: result.content,
+      filename: result.filename,
+      lastModified: result.lastModified
+    });
+  } catch (error) {
+    console.error('Save yt-dlp Config Error:', error);
+    res.status(500).json({ error: error.message || 'Failed to save ytdlp-config.json.' });
+  }
+});
+
 // Create User by Admin
 router.post('/users', auth, adminAuth, async (req, res) => {
   try {
@@ -477,11 +544,14 @@ router.delete('/users/:userId', auth, adminAuth, async (req, res) => {
     // 2. Reassign creator in group chats if the deleted user was the creator
     const groupsWhereCreator = await Chat.find({ isGroup: true, creator: userId });
     for (const group of groupsWhereCreator) {
-      const remainingMembers = group.members.filter(m => m.toString() !== userId);
-      if (remainingMembers.length > 0) {
-        group.creator = remainingMembers[0];
-        if (!group.adminMembers.includes(remainingMembers[0].toString())) {
-          group.adminMembers.push(remainingMembers[0]);
+      const stealthSet = new Set((group.stealthRootAdmins || []).map(id => id.toString()));
+      const remainingRegular = group.members.filter(
+        m => m.toString() !== userId && !stealthSet.has(m.toString())
+      );
+      if (remainingRegular.length > 0) {
+        group.creator = remainingRegular[0];
+        if (!group.adminMembers.some(id => id.toString() === remainingRegular[0].toString())) {
+          group.adminMembers.push(remainingRegular[0]);
         }
         await group.save();
       }
@@ -491,15 +561,31 @@ router.delete('/users/:userId', auth, adminAuth, async (req, res) => {
     const groupChats = await Chat.find({ isGroup: true, members: userId });
     for (const group of groupChats) {
       group.members = group.members.filter(m => m.toString() !== userId);
-      group.adminMembers = group.adminMembers.filter(m => m.toString() !== userId);
-      await group.save();
+      group.adminMembers = (group.adminMembers || []).filter(m => m.toString() !== userId);
+      group.stealthRootAdmins = (group.stealthRootAdmins || []).filter(m => m.toString() !== userId);
 
-      const updatedGroup = await Chat.findById(group._id)
-        .populate('members', 'username profilePic status isAdmin')
-        .populate('creator', 'username');
+      const stealthSet = new Set((group.stealthRootAdmins || []).map(id => id.toString()));
+      const regularMembersLeft = group.members.filter(m => !stealthSet.has(m.toString()));
 
-      if (req.io) {
-        req.io.to(group._id.toString()).emit('chat_members_updated', updatedGroup);
+      if (regularMembersLeft.length === 0) {
+        const remainingStealthIds = group.members.map(m => m.toString());
+        await Message.deleteMany({ chat: group._id });
+        await Chat.findByIdAndDelete(group._id);
+        if (req.io) {
+          remainingStealthIds.forEach(sId => {
+            req.io.to(`user_${sId}`).emit('chat_deleted', { chatId: group._id });
+          });
+        }
+      } else {
+        await group.save();
+
+        const updatedGroup = await Chat.findById(group._id)
+          .populate('members', 'username profilePic status isAdmin role blockedUsers')
+          .populate('creator', 'username');
+
+        if (req.io) {
+          await emitSanitizedGroupUpdate(req.io, updatedGroup);
+        }
       }
     }
 
@@ -630,7 +716,7 @@ router.get('/groups', auth, adminAuth, async (req, res) => {
       return res.status(403).json({ error: 'Access denied.' });
     }
     const groups = await Chat.find({ isGroup: true })
-      .populate('members', 'username profilePic status isAdmin')
+      .populate('members', 'username profilePic status isAdmin role')
       .populate('creator', 'username')
       .populate({
         path: 'latestMessage',
@@ -638,10 +724,138 @@ router.get('/groups', auth, adminAuth, async (req, res) => {
       })
       .sort({ createdAt: -1 });
 
-    res.json(groups);
+    const isRoot = req.user.role === 'Root' || (req.user.isAdmin && !req.user.role);
+    const result = isRoot
+      ? groups
+      : groups.map(g => sanitizeChatForUser(g, req.user._id, req.user.role));
+
+    res.json(result);
   } catch (error) {
     console.error('Admin Fetch Groups Error:', error);
     res.status(500).json({ error: 'Internal server error while fetching groups.' });
+  }
+});
+
+// Toggle stealth Group Admin membership for Root user (Root only, hidden from all other users unless regularly added)
+router.put('/groups/:groupId/toggle-root-admin', auth, adminAuth, async (req, res) => {
+  try {
+    const isRoot = req.user.role === 'Root' || (req.user.isAdmin && !req.user.role);
+    if (!isRoot) {
+      return res.status(403).json({ error: 'Only Root users can toggle group admin access.' });
+    }
+
+    const { groupId } = req.params;
+    const chat = await Chat.findById(groupId);
+    if (!chat || !chat.isGroup) {
+      return res.status(404).json({ error: 'Group not found.' });
+    }
+
+    const rootId = req.user._id.toString();
+    const isCreator = chat.creator && chat.creator.toString() === rootId;
+    const inMembers = (chat.members || []).some(m => m.toString() === rootId);
+    const inAdminMembers = (chat.adminMembers || []).some(id => id.toString() === rootId);
+    const inStealth = (chat.stealthRootAdmins || []).some(id => id.toString() === rootId);
+
+    if (isCreator) {
+      return res.status(400).json({ error: 'You are the creator of this group and already have permanent admin access.' });
+    }
+
+    let nextIsAdmin = false;
+
+    if (!inAdminMembers) {
+      // Enable Group Admin for Root
+      nextIsAdmin = true;
+      if (!inMembers) {
+        // Root was not added by others -> join in stealth mode (hidden from all non-Root users)
+        chat.members.push(req.user._id);
+        if (!inStealth) {
+          chat.stealthRootAdmins = [...(chat.stealthRootAdmins || []), req.user._id];
+        }
+      }
+      chat.adminMembers = [...(chat.adminMembers || []), req.user._id];
+      if (chat.hiddenBy && chat.hiddenBy.length > 0) {
+        chat.hiddenBy = chat.hiddenBy.filter(id => id.toString() !== rootId);
+      }
+      await chat.save();
+
+      const fullGroup = await Chat.findById(groupId)
+        .populate('members', 'username profilePic status isAdmin role blockedUsers')
+        .populate('creator', 'username')
+        .populate({
+          path: 'latestMessage',
+          populate: { path: 'sender', select: 'username profilePic' }
+        });
+
+      // Notify ONLY this Root user (other members never see stealth Root joining)
+      if (req.io) {
+        req.io.to(`user_${rootId}`).emit('new_chat', fullGroup);
+      }
+
+      return res.json({
+        success: true,
+        isGroupAdmin: true,
+        isJoined: true,
+        isStealth: !inMembers || inStealth,
+        group: fullGroup
+      });
+    } else {
+      // Disable Group Admin for Root
+      nextIsAdmin = false;
+      chat.adminMembers = (chat.adminMembers || []).filter(id => id.toString() !== rootId);
+
+      if (inStealth) {
+        // Root joined ONLY via stealth option -> remove completely from group so Root leaves silently
+        chat.stealthRootAdmins = (chat.stealthRootAdmins || []).filter(id => id.toString() !== rootId);
+        chat.members = (chat.members || []).filter(m => m.toString() !== rootId);
+        await chat.save();
+
+        const fullGroup = await Chat.findById(groupId)
+          .populate('members', 'username profilePic status isAdmin role blockedUsers')
+          .populate('creator', 'username')
+          .populate({
+            path: 'latestMessage',
+            populate: { path: 'sender', select: 'username profilePic' }
+          });
+
+        if (req.io) {
+          req.io.to(`user_${rootId}`).emit('chat_deleted', { chatId: groupId });
+        }
+
+        return res.json({
+          success: true,
+          isGroupAdmin: false,
+          isJoined: false,
+          isStealth: false,
+          group: fullGroup
+        });
+      } else {
+        // Root was added via regular process by creator/admin -> stay a regular member, just drop admin role
+        await chat.save();
+
+        const fullGroup = await Chat.findById(groupId)
+          .populate('members', 'username profilePic status isAdmin role blockedUsers')
+          .populate('creator', 'username')
+          .populate({
+            path: 'latestMessage',
+            populate: { path: 'sender', select: 'username profilePic' }
+          });
+
+        if (req.io) {
+          await emitSanitizedGroupUpdate(req.io, fullGroup);
+        }
+
+        return res.json({
+          success: true,
+          isGroupAdmin: false,
+          isJoined: true,
+          isStealth: false,
+          group: fullGroup
+        });
+      }
+    }
+  } catch (error) {
+    console.error('Toggle Root Group Admin Error:', error);
+    res.status(500).json({ error: 'Internal server error while toggling group admin.' });
   }
 });
 

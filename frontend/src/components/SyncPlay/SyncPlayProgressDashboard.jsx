@@ -62,7 +62,7 @@ export function SyncPlayProgressDashboard({
       flexDirection: 'column',
       alignItems: 'center',
       justifyContent: 'center',
-      background: '#060d1e',
+      background: '#0f0f10',
       color: '#fff',
       padding: '20px 24px',
       zIndex: 20,
@@ -84,9 +84,9 @@ export function SyncPlayProgressDashboard({
             fontWeight: '600', 
             padding: '4px 12px', 
             borderRadius: '12px',
-            background: status === 'failed' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(37, 99, 235, 0.22)',
-            color: status === 'failed' ? '#ef4444' : 'var(--primary-light, #60a5fa)',
-            border: `1px solid ${status === 'failed' ? 'rgba(239,68,68,0.4)' : 'rgba(96, 165, 250, 0.4)'}`,
+            background: status === 'failed' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(13, 148, 136, 0.22)',
+            color: status === 'failed' ? '#ef4444' : 'var(--primary-light, #2dd4bf)',
+            border: `1px solid ${status === 'failed' ? 'rgba(239,68,68,0.4)' : 'rgba(45, 212, 191, 0.4)'}`,
             whiteSpace: 'nowrap',
             flexShrink: 0
           }}>
@@ -108,8 +108,8 @@ export function SyncPlayProgressDashboard({
             const stgState = getStageState(stg.id);
             const Icon = stg.icon;
             
-            let badgeBg = 'rgba(18, 38, 82, 0.38)';
-            let badgeBorder = 'rgba(147, 197, 253, 0.16)';
+            let badgeBg = 'rgba(35, 35, 37, 0.38)';
+            let badgeBorder = 'rgba(45, 212, 191, 0.16)';
             let iconColor = 'rgba(255,255,255,0.4)';
             
             if (stgState === 'completed') {
@@ -117,9 +117,9 @@ export function SyncPlayProgressDashboard({
               badgeBorder = 'rgba(16, 185, 129, 0.4)';
               iconColor = '#10b981';
             } else if (stgState === 'active') {
-              badgeBg = 'rgba(37, 99, 235, 0.28)';
-              badgeBorder = 'var(--primary-light, #60a5fa)';
-              iconColor = '#60a5fa';
+              badgeBg = 'rgba(13, 148, 136, 0.28)';
+              badgeBorder = 'var(--primary-light, #2dd4bf)';
+              iconColor = '#2dd4bf';
             } else if (stgState === 'failed') {
               badgeBg = 'rgba(239, 68, 68, 0.15)';
               badgeBorder = 'rgba(239, 68, 68, 0.4)';
@@ -148,7 +148,7 @@ export function SyncPlayProgressDashboard({
                       width: '28px',
                       height: '28px',
                       borderRadius: '50%',
-                      border: '2px solid var(--primary-light, #60a5fa)',
+                      border: '2px solid var(--primary-light, #2dd4bf)',
                       animation: 'ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite',
                       opacity: 0.75
                     }} />
@@ -189,7 +189,7 @@ export function SyncPlayProgressDashboard({
               cy="55"
               r={radius}
               fill="transparent"
-              stroke="rgba(147, 197, 253, 0.16)"
+              stroke="rgba(45, 212, 191, 0.16)"
               strokeWidth="8"
             />
             <circle
@@ -206,8 +206,8 @@ export function SyncPlayProgressDashboard({
             />
             <defs>
               <linearGradient id="progress-gradient-clean" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#2563eb" />
-                <stop offset="100%" stopColor="#0ea5e9" />
+                <stop offset="0%" stopColor="#0d9488" />
+                <stop offset="100%" stopColor="#2dd4bf" />
               </linearGradient>
             </defs>
           </svg>
@@ -236,8 +236,8 @@ export function SyncPlayProgressDashboard({
           flex: 1,
           width: 0,
           minWidth: 0,
-          background: '#0a152e',
-          border: '1px solid #16264c',
+          background: '#19191b',
+          border: '1px solid rgba(237, 237, 237, 0.08)',
           boxShadow: 'none',
           borderRadius: '10px',
           padding: '12px 16px',
@@ -245,7 +245,7 @@ export function SyncPlayProgressDashboard({
           overflow: 'hidden'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'rgba(255,255,255,0.6)', fontSize: '10px', marginBottom: '4px' }}>
-            <RefreshCw size={13} style={{ color: '#60a5fa', flexShrink: 0 }} className={status !== 'failed' ? 'animate-spin' : ''} />
+            <RefreshCw size={13} style={{ color: '#2dd4bf', flexShrink: 0 }} className={status !== 'failed' ? 'animate-spin' : ''} />
             <span>CURRENT PHASE</span>
           </div>
           <div 

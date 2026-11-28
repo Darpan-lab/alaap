@@ -214,12 +214,15 @@ export function Sidebar({
                 title="Notifications"
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (!showNotificationCenter) {
+                    markAllNotificationsAsRead();
+                  }
                   setShowNotificationCenter(!showNotificationCenter);
                 }}
               >
                 <Bell size={20} />
-                {notifications.filter(n => !n.read).length > 0 && (
-                  <span className="notification-badge animate-pulse">
+                {!showNotificationCenter && notifications.filter(n => !n.read).length > 0 && (
+                  <span className="notification-badge">
                     {notifications.filter(n => !n.read).length}
                   </span>
                 )}
@@ -353,7 +356,6 @@ export function Sidebar({
 
         {/* Conversations List */}
         <div className="conversations-list">
-          <div className="section-title">Conversations</div>
           {chats.length === 0 ? (
             <div className="empty-chats">
               <MessageSquare size={32} className="muted-icon" />
