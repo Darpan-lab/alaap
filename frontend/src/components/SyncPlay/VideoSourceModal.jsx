@@ -546,7 +546,7 @@ export function VideoSourceModal({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') handleYoutubeSubmit();
                       }}
-                      autoFocus
+                      autoFocus={typeof window !== 'undefined' && !window.matchMedia('(max-width: 768px), (pointer: coarse)').matches}
                     />
                     <button
                       type="button"

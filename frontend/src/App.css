@@ -265,6 +265,35 @@
   background: rgba(255, 255, 255, 0.05);
 }
 
+/* Touch devices: no sticky :hover after tap, only momentary press feedback */
+@media (hover: none) {
+  .hover-item:hover {
+    background: transparent;
+  }
+  .hover-item:active {
+    background: rgba(255, 255, 255, 0.05);
+  }
+}
+
+/* Disable default text selection across the app UI (message text can be copied via the message menu) */
+html,
+body,
+#root {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"],
+.allow-select {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 .search-user-item {
   display: flex;
   align-items: center;
@@ -4555,11 +4584,53 @@
   }
 }
 
+/* Centered Play/Pause overlay button inside SyncPlay video canvas */
+.syncplay-center-play-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.92);
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(15, 15, 16, 0.72);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 10;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.15s ease;
+}
+
+.syncplay-center-play-btn.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.syncplay-center-play-btn:hover {
+  background: rgba(15, 15, 16, 0.88);
+}
+
+.syncplay-center-play-btn:active {
+  transform: translate(-50%, -50%) scale(0.94);
+}
+
 /* Comprehensive Mobile UI, WhatsApp Floating Input, Full-Width SyncPlay & Call Bar */
 @media (max-width: 768px) {
   .desktop-voice-call-slot,
+  .syncplay-canvas-desktop-only,
   .syncplay-canvas-desktop-fs-only {
     display: none !important;
+  }
+
+  .syncplay-center-play-btn {
+    width: 54px;
+    height: 54px;
   }
 
   .mobile-voice-call-slot {
@@ -4597,8 +4668,14 @@
     transform: translate3d(0, 0, 0);
   }
 
+  .chat-item.active {
+    background: transparent;
+    border-left: none;
+  }
+
   .active-chat-selected .chat-pane {
     display: flex !important;
+    contain: layout paint;
     position: absolute !important;
     inset: 0;
     width: 100% !important;
@@ -4868,9 +4945,11 @@
   }
 
   .admin-header-icon {
-    width: 20px !important;
-    height: 20px !important;
-    flex-shrink: 0;
+    width: 26px !important;
+    height: 26px !important;
+    min-width: 26px !important;
+    flex: 0 0 26px !important;
+    align-self: center;
   }
 
   .admin-title-area h2 {

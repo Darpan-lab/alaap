@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import io from 'socket.io-client';
 import { 
   MessageSquare, Send, Image, Video, User, Plus, Search, LogOut, 
   Settings, Shield, Trash2, Key, FileText, Download, Users, X, 
   Loader2, Upload, UploadCloud, Check, CheckCheck, Lock, ToggleLeft, ToggleRight, Sparkles, ChevronRight, Edit, ArrowLeft, ArrowRight, ArrowLeftRight,
   Smile, Mic, MicOff, Play, Pause, CornerUpLeft, Ban, Unlock, MoreVertical, Tv, Eye, EyeOff, UserMinus, PanelLeftClose, PanelLeftOpen, Info,
-  Volume2, Volume1, VolumeX, Maximize, Minimize, RefreshCw, History, ScreenShare, Bell, BellOff, Phone, Menu, Folder, Film, FileCode
+  Volume2, Volume1, VolumeX, Maximize, Minimize, RefreshCw, History, ScreenShare, Bell, BellOff, Phone, Menu, Folder, Film, FileCode, Copy
 } from 'lucide-react';
 import { API_BASE_URL, SOCKET_URL } from './config';
 import { formatBDMessageTime, formatBDTimeOnly } from './utils/dateUtils';
@@ -18,7 +18,7 @@ import { YtdlpConfigEditor } from './components/Admin/YtdlpConfigEditor';
 import { AlaapLogo } from './components/Brand/AlaapLogo';
 import './App.css';
 
-const APP_VERSION = '1.1.92';
+const APP_VERSION = '1.1.95';
 
 const EMOJI_CATEGORIES = [
   {
@@ -803,18 +803,27 @@ function App() {
     const touch = e.touches[0];
     chatSwipeRef.current = {
       active: true,
+      triggered: false,
       startX: touch.clientX,
       startY: touch.clientY,
       lastX: touch.clientX,
+      lastY: touch.clientY,
       startTime: Date.now(),
-      lockedAxis: null,
       targetMode: inInfoPanel ? 'info' : 'chat'
     };
   };
 
+  const triggerInstantSwipeBack = (targetMode) => {
+    if (targetMode === 'info') {
+      closeInfoPanel();
+    } else {
+      handleMobileBackToChats();
+    }
+  };
+
   const handleChatPaneTouchMove = (e) => {
     const state = chatSwipeRef.current;
-    if (!state.active || !isMobileViewport || e.touches.length !== 1) return;
+    if (!state.active || state.triggered || !isMobileViewport || e.touches.length !== 1) return;
     if (state.targetMode === 'chat' && isInfoPanelOpen && !infoPanelClosing) {
       state.active = false;
       return;
@@ -823,34 +832,20 @@ function App() {
     const touch = e.touches[0];
     const dx = touch.clientX - state.startX;
     const dy = touch.clientY - state.startY;
+    state.lastX = touch.clientX;
+    state.lastY = touch.clientY;
 
-    if (!state.lockedAxis) {
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-      if (dx > 10 && dx > Math.abs(dy) * 1.25) {
-        state.lockedAxis = 'x';
-        const el = state.targetMode === 'info'
-          ? chatPaneRef.current?.querySelector('.info-panel')
-          : chatPaneRef.current;
-        if (el) {
-          el.style.animation = 'none';
-          el.style.transition = 'none';
-        }
-      } else {
-        state.lockedAxis = 'y';
-        state.active = false;
-        return;
-      }
+    // Abort if user is scrolling vertically or swiping right-to-left
+    if (dx < -14 || (Math.abs(dy) > 22 && Math.abs(dy) > Math.abs(dx))) {
+      state.active = false;
+      return;
     }
 
-    if (state.lockedAxis === 'x') {
-      const clampedX = Math.max(0, dx);
-      state.lastX = touch.clientX;
-      const el = state.targetMode === 'info'
-        ? chatPaneRef.current?.querySelector('.info-panel')
-        : chatPaneRef.current;
-      if (el) {
-        el.style.transform = `translate3d(${clampedX}px, 0, 0)`;
-      }
+    // Instant smooth swipe-back as soon as a clear left-to-right horizontal swipe is detected (no dragging)
+    if (dx >= 52 && dx > Math.abs(dy) * 1.5) {
+      state.active = false;
+      state.triggered = true;
+      triggerInstantSwipeBack(state.targetMode);
     }
   };
 
@@ -858,40 +853,16 @@ function App() {
     const state = chatSwipeRef.current;
     if (!state.active) return;
     state.active = false;
-    if (state.lockedAxis !== 'x') return;
+    if (state.triggered) return;
 
-    const dx = Math.max(0, state.lastX - state.startX);
+    const dx = state.lastX - state.startX;
+    const dy = Math.abs((state.lastY ?? state.startY) - state.startY);
     const elapsed = Math.max(1, Date.now() - state.startTime);
-    const velocity = dx / elapsed;
-    const threshold = Math.min(95, window.innerWidth * 0.26);
-    const shouldClose = dx > threshold || (dx > 36 && velocity > 0.45);
 
-    const el = state.targetMode === 'info'
-      ? chatPaneRef.current?.querySelector('.info-panel')
-      : chatPaneRef.current;
-
-    if (!el) return;
-
-    if (shouldClose) {
-      el.style.transition = 'transform 0.2s cubic-bezier(0.4, 0, 0.2, 1)';
-      el.style.transform = 'translate3d(100%, 0, 0)';
-      setTimeout(() => {
-        if (state.targetMode === 'info') {
-          closeInfoPanel({ immediate: true });
-        } else {
-          setMobileChatClosing(false);
-          setActiveChat(null);
-        }
-      }, 200);
-    } else {
-      el.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
-      el.style.transform = 'translate3d(0, 0, 0)';
-      setTimeout(() => {
-        if (el) {
-          el.style.transition = '';
-          el.style.transform = '';
-        }
-      }, 220);
+    // Also catch fast short flick gestures on touchend
+    if (dx >= 36 && dx > dy * 1.5 && elapsed < 280) {
+      state.triggered = true;
+      triggerInstantSwipeBack(state.targetMode);
     }
   };
 
@@ -1054,20 +1025,76 @@ function App() {
     setChatCardContextMenu({ chat, x, y, origin });
   };
 
-  const handleMessageContextMenu = (e, msg, isOwn) => {
+  const handleMessageContextMenu = (e, msg, isOwn, fromTouch = false) => {
     e.preventDefault();
     e.stopPropagation();
+    const lp = messageLongPressRef.current;
+    const now = Date.now();
+
+    if (!fromTouch) {
+      // If our touch long-press handler already opened the menu, suppress the duplicate native contextmenu event
+      if (now - lp.lastOpenedAt < 1000) return;
+      // If native contextmenu fired first (e.g. shorter OS long-press delay), cancel the pending touch timer so it won't fire a second time
+      if (lp.timer) {
+        clearTimeout(lp.timer);
+        lp.timer = null;
+        lp.fired = true;
+      }
+    }
+
+    lp.lastOpenedAt = now;
     const menuWidth = 236;
     const menuHeight = 200;
     const flipX = e.clientX + menuWidth + 12 > window.innerWidth;
     const flipY = e.clientY + menuHeight + 12 > window.innerHeight;
-    const x = Math.max(12, flipX ? e.clientX - menuWidth : e.clientX);
-    const y = Math.max(12, flipY ? e.clientY - menuHeight : e.clientY);
+    const x = Math.round(Math.max(12, flipX ? e.clientX - menuWidth : e.clientX));
+    const y = Math.round(Math.max(12, flipY ? e.clientY - menuHeight : e.clientY));
     const origin = `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`;
     setActiveReactionMessageId(null);
     setActiveDropdownMessageId(null);
     setChatCardContextMenu(null);
     setMessageContextMenu({ msg, isOwn, x, y, origin });
+  };
+
+  // Touch long-press opens the message menu (iOS Safari never fires `contextmenu`)
+  const messageLongPressRef = useRef({ timer: null, fired: false, x: 0, y: 0, lastOpenedAt: 0 });
+  const handleMessageTouchStart = (e, msg, isOwn) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const lp = messageLongPressRef.current;
+    clearTimeout(lp.timer);
+    lp.fired = false;
+    lp.x = t.clientX;
+    lp.y = t.clientY;
+    lp.timer = setTimeout(() => {
+      lp.timer = null;
+      lp.fired = true;
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (err) {} }
+      handleMessageContextMenu(
+        { clientX: lp.x, clientY: lp.y, preventDefault() {}, stopPropagation() {} },
+        msg,
+        isOwn,
+        true
+      );
+    }, 480);
+  };
+  const handleMessageTouchMove = (e) => {
+    const lp = messageLongPressRef.current;
+    if (!lp.timer) return;
+    const t = e.touches[0];
+    if (Math.abs(t.clientX - lp.x) > 10 || Math.abs(t.clientY - lp.y) > 10) {
+      clearTimeout(lp.timer);
+      lp.timer = null;
+    }
+  };
+  const handleMessageTouchEnd = (e) => {
+    const lp = messageLongPressRef.current;
+    clearTimeout(lp.timer);
+    lp.timer = null;
+    if (lp.fired) {
+      lp.fired = false;
+      if (e.cancelable) e.preventDefault(); // stop the synthetic click from closing the menu
+    }
   };
   const audioChunksRef = useRef([]);
   const recordingTimerRef = useRef(null);
@@ -1956,6 +1983,7 @@ function App() {
   const [videoMuted, setVideoMuted] = useState(false);
   const [showCustomControls, setShowCustomControls] = useState(true);
   const controlsTimeoutRef = useRef(null);
+  const lastVideoTouchAtRef = useRef(0);
   const isDraggingTimelineRef = useRef(false);
   const timelineContainerRef = useRef(null);
   const [isDraggingTimeline, setIsDraggingTimeline] = useState(false);
@@ -2873,6 +2901,25 @@ function App() {
     activeChatRef.current = activeChat;
   }, [activeChat]);
 
+  // Per-chat message cache + pre-paint swap so opening a chat never flashes the previous chat's
+  // messages or re-renders/scrolls the feed mid slide-in animation (mobile inbox open glitch)
+  const messagesCacheRef = useRef({});
+  const chatOpenedAtRef = useRef(0);
+  const pendingOpenScrollRef = useRef(false);
+  const activeChatIdForLayout = activeChat?._id || null;
+  useLayoutEffect(() => {
+    if (!activeChatIdForLayout) return;
+    chatOpenedAtRef.current = performance.now();
+    pendingOpenScrollRef.current = true;
+    setMessages(messagesCacheRef.current[activeChatIdForLayout] || []);
+  }, [activeChatIdForLayout]);
+  useLayoutEffect(() => {
+    if (!pendingOpenScrollRef.current) return;
+    const feed = messagesFeedRef.current;
+    if (feed) feed.scrollTop = feed.scrollHeight;
+    if (messages.length > 0) pendingOpenScrollRef.current = false;
+  }, [messages, activeChatIdForLayout]);
+
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
@@ -3564,6 +3611,7 @@ function App() {
     });
 
     socket.on('chat_history_cleared', ({ chatId }) => {
+      delete messagesCacheRef.current[chatId];
       if (activeChatRef.current && activeChatRef.current._id === chatId) {
         setMessages([]);
       }
@@ -4291,6 +4339,13 @@ function App() {
       });
       if (response.ok) {
         const data = await response.json();
+        messagesCacheRef.current[chatId] = data;
+        // On mobile, wait for the slide-in animation to finish before the heavy feed re-render
+        if (window.innerWidth <= 768) {
+          const remaining = 300 - (performance.now() - chatOpenedAtRef.current);
+          if (remaining > 0) await new Promise(r => setTimeout(r, remaining));
+        }
+        if (String(activeChatRef.current?._id || '') !== String(chatId)) return;
         setMessages(data);
         scrollToBottom(true);
       }
@@ -4931,6 +4986,7 @@ function App() {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (response.ok) {
+        delete messagesCacheRef.current[chatId];
         if (activeChatRef.current?._id === chatId) {
           setMessages([]);
         }
@@ -5268,7 +5324,7 @@ function App() {
     };
   }, [syncPlayActive, showSyncPlayHistoryTab, activeChat?._id, syncPlayVideoId, syncPlayDownloadStatus]);
 
-  const handleMouseMoveControls = () => {
+  const scheduleHideCustomControls = () => {
     setShowCustomControls(true);
     if (controlsTimeoutRef.current) {
       clearTimeout(controlsTimeoutRef.current);
@@ -5278,6 +5334,12 @@ function App() {
     }, 3000);
   };
 
+  const handleMouseMoveControls = () => {
+    // Ignore synthetic mousemove fired right after a touch tap so first touch can cleanly reveal controls without triggering play/pause
+    if (Date.now() - lastVideoTouchAtRef.current < 700) return;
+    scheduleHideCustomControls();
+  };
+
   const handleCustomPlayerPlayPauseToggle = (e) => {
     if (e) e.stopPropagation();
     if (clickTimeoutRef.current) {
@@ -5285,10 +5347,18 @@ function App() {
       clickTimeoutRef.current = null;
     }
     handlePlayerPlayPause();
+    scheduleHideCustomControls();
   };
 
   const handleVideoAreaClick = (e) => {
     if (e) e.stopPropagation();
+
+    const isTouchTap = isMobileViewport || (Date.now() - lastVideoTouchAtRef.current < 700);
+    if (isTouchTap && !showCustomControls) {
+      // First touch on video canvas: reveal player controls without toggling play/pause
+      scheduleHideCustomControls();
+      return;
+    }
 
     const rect = e.currentTarget.getBoundingClientRect();
     const clickX = e.clientX - rect.left;
@@ -5315,10 +5385,13 @@ function App() {
         setSkipIndicator(null);
       }, 650);
     } else {
-      // Single click: Wait 220ms to see if a second click arrives
+      // Single click / second touch while controls are visible: wait 220ms for double-tap skip, else play/pause
       clickTimeoutRef.current = setTimeout(() => {
         clickTimeoutRef.current = null;
         handlePlayerPlayPause();
+        if (isTouchTap) {
+          scheduleHideCustomControls();
+        }
       }, 220);
     }
   };
@@ -6670,7 +6743,8 @@ function App() {
               ) : (
                 chats.map(chat => {
                   const details = getChatDetails(chat);
-                  const isActive = activeChat?._id === chat._id;
+                  // No persistent "selected" highlight on mobile (list is a separate screen there)
+                  const isActive = !isMobileViewport && activeChat?._id === chat._id;
                   const chatTypers = typingUsers[chat._id] || {};
                   const typerNames = Object.values(chatTypers);
                   
@@ -7095,6 +7169,10 @@ function App() {
                         <div
                           className="message-bubble"
                           onContextMenu={(e) => handleMessageContextMenu(e, msg, isOwn)}
+                          onTouchStart={(e) => handleMessageTouchStart(e, msg, isOwn)}
+                          onTouchMove={handleMessageTouchMove}
+                          onTouchEnd={handleMessageTouchEnd}
+                          onTouchCancel={handleMessageTouchEnd}
                         >
                           {/* Render reply quote */}
                           {msg.replyTo && (
@@ -7853,8 +7931,13 @@ function App() {
                       <div 
                         className="custom-video-player-container"
                         style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 5 }}
+                        onTouchStart={() => { lastVideoTouchAtRef.current = Date.now(); }}
                         onMouseMove={handleMouseMoveControls}
-                        onMouseLeave={() => setShowCustomControls(false)}
+                        onMouseLeave={() => {
+                          if (Date.now() - lastVideoTouchAtRef.current >= 700) {
+                            setShowCustomControls(false);
+                          }
+                        }}
                       >
                         {/* Fullscreen Toasts Container */}
                         {isFullscreenActive && toasts.length > 0 && (
@@ -8056,6 +8139,23 @@ function App() {
                         )}
 
 
+                        {/* Centered Play/Pause Button Overlay */}
+                        {!syncPlayAutoplayBlocked && (
+                          <button
+                            type="button"
+                            className={`syncplay-center-play-btn ${showCustomControls ? 'is-visible' : ''}`}
+                            onClick={handleCustomPlayerPlayPauseToggle}
+                            aria-label={syncPlayIsPlaying ? 'Pause' : 'Play'}
+                            title={syncPlayIsPlaying ? 'Pause' : 'Play'}
+                          >
+                            {syncPlayIsPlaying ? (
+                              <Pause size={isMobileViewport ? 28 : 32} fill="#fff" />
+                            ) : (
+                              <Play size={isMobileViewport ? 28 : 32} fill="#fff" style={{ marginLeft: '3px' }} />
+                            )}
+                          </button>
+                        )}
+
                         {/* Controls bar at the bottom */}
                         <div 
                           className="custom-player-controls-bar"
@@ -8213,23 +8313,25 @@ function App() {
 
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
 
-                              <button 
-                                type="button" 
-                                className="syncplay-control-btn"
-                                disabled={!activeCall}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  window.dispatchEvent(new Event('toggle-mic'));
-                                }}
-                                title={!activeCall ? "Join voice call to use microphone" : callMicEnabled ? "Mute Microphone" : "Unmute Microphone"}
-                                style={{ 
-                                  color: callMicEnabled ? '#ffffff' : '#ef4444',
-                                  opacity: !activeCall ? 0.5 : 1,
-                                  cursor: !activeCall ? 'not-allowed' : 'pointer'
-                                }}
-                              >
-                                {callMicEnabled ? <Mic size={20} /> : <MicOff size={20} />}
-                              </button>
+                              {!isMobileViewport && (
+                                <button 
+                                  type="button" 
+                                  className="syncplay-control-btn syncplay-canvas-desktop-only"
+                                  disabled={!activeCall}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    window.dispatchEvent(new Event('toggle-mic'));
+                                  }}
+                                  title={!activeCall ? "Join voice call to use microphone" : callMicEnabled ? "Mute Microphone" : "Unmute Microphone"}
+                                  style={{ 
+                                    color: callMicEnabled ? '#ffffff' : '#ef4444',
+                                    opacity: !activeCall ? 0.5 : 1,
+                                    cursor: !activeCall ? 'not-allowed' : 'pointer'
+                                  }}
+                                >
+                                  {callMicEnabled ? <Mic size={20} /> : <MicOff size={20} />}
+                                </button>
+                              )}
 
                               {/* Playback Speed Select */}
                               <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
@@ -10141,6 +10243,40 @@ function App() {
             <CornerUpLeft size={15} />
             <span>Reply</span>
           </button>
+
+          {/* Copy message text */}
+          {messageContextMenu.msg.content && (
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={async () => {
+                const text = String(messageContextMenu.msg.content || '');
+                setMessageContextMenu(null);
+                try {
+                  if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(text);
+                    return;
+                  }
+                  throw new Error('Clipboard API unavailable');
+                } catch (err) {
+                  const ta = document.createElement('textarea');
+                  ta.value = text;
+                  ta.setAttribute('readonly', '');
+                  ta.style.position = 'fixed';
+                  ta.style.top = '-1000px';
+                  ta.style.opacity = '0';
+                  document.body.appendChild(ta);
+                  ta.select();
+                  ta.setSelectionRange(0, text.length);
+                  try { document.execCommand('copy'); } catch (e) {}
+                  document.body.removeChild(ta);
+                }
+              }}
+            >
+              <Copy size={15} />
+              <span>Copy</span>
+            </button>
+          )}
 
           {/* Edit (own text messages) */}
           {messageContextMenu.isOwn && messageContextMenu.msg.content && !messageContextMenu.msg.fileUrl && (
@@ -12457,10 +12593,12 @@ function SettingsCenter({
             </div>
 
             {(window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone) ? (
-              <div className="admin-alert success" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <Sparkles size={18} />
-                <span>You are running Alaap in desktop app mode. Updates are automatically synced in the background.</span>
-              </div>
+              (window.matchMedia('(max-width: 768px)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent))) ? null : (
+                <div className="admin-alert success" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <Sparkles size={18} />
+                  <span>You are running Alaap in desktop app mode. Updates are automatically synced in the background.</span>
+                </div>
+              )
             ) : deferredPrompt ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Alaap is ready to install on your device. Click the button below to complete the setup.</p>
