@@ -975,16 +975,19 @@
 }
 
 .auth-logo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   text-align: center;
-  margin-bottom: 30px;
+  margin-bottom: 28px;
 }
 
-.auth-logo-icon {
-  color: #14b8a6;
-  width: 36px;
-  height: 36px;
-  margin-bottom: 10px;
-  filter: none;
+.auth-logo-mark {
+  width: 68px;
+  height: 68px;
+  margin-bottom: 12px;
+  display: block;
+  flex-shrink: 0;
 }
 
 .auth-logo h1 {

@@ -15,9 +15,10 @@ import { VideoSourceModal } from './components/SyncPlay/VideoSourceModal';
 import { SyncPlayProgressDashboard } from './components/SyncPlay/SyncPlayProgressDashboard';
 import { VoiceCallRoom } from './components/Call/VoiceCallRoom';
 import { YtdlpConfigEditor } from './components/Admin/YtdlpConfigEditor';
+import { AlaapLogo } from './components/Brand/AlaapLogo';
 import './App.css';
 
-const APP_VERSION = '1.1.91';
+const APP_VERSION = '1.1.92';
 
 const EMOJI_CATEGORIES = [
   {
@@ -1344,7 +1345,7 @@ function App() {
     if (config.desktopEnabled && Notification.permission === 'granted') {
       const notification = new Notification(title, {
         body: contentText,
-        icon: '/favicon.ico',
+        icon: '/pwa-192x192.png',
         tag: message.chat
       });
       notification.onclick = () => {
@@ -3449,7 +3450,7 @@ function App() {
         if (config.desktopEnabled && Notification.permission === 'granted') {
           const notification = new Notification(title, {
             body: messageText,
-            icon: '/favicon.ico'
+            icon: '/pwa-192x192.png'
           });
           notification.onclick = () => {
             window.focus();
@@ -6333,9 +6334,12 @@ function App() {
 
   if (token && loadingUser) {
     return (
-      <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-primary)', color: '#f8fafc' }}>
-        <Loader2 className="animate-spin" size={42} style={{ color: '#14b8a6', marginBottom: '16px' }} />
-        <h3 style={{ fontSize: '1.2rem', fontWeight: 600 }}>Loading Alaap...</h3>
+      <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px', background: 'var(--bg-primary)', color: '#f8fafc' }}>
+        <AlaapLogo size={64} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <Loader2 className="animate-spin" size={18} style={{ color: 'var(--primary-light, #2dd4bf)' }} />
+          <h3 style={{ fontSize: '1.05rem', fontWeight: 600, margin: 0 }}>Loading Alaap...</h3>
+        </div>
       </div>
     );
   }
@@ -10256,7 +10260,7 @@ function AuthScreen({ setToken, setUser, systemSettings, fetchSystemSignupSettin
     <div className="auth-screen-wrapper">
       <div className="auth-card glass-panel animate-fade-in">
         <div className="auth-logo">
-          <Sparkles className="auth-logo-icon" />
+          <AlaapLogo size={68} className="auth-logo-mark" />
           <h1>আলাপ</h1>
           <p className="auth-brand-name">Alaap Messenger</p>
         </div>
