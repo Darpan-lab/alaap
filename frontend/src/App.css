@@ -1012,28 +1012,29 @@ select,
 }
 
 .auth-logo-mark {
-  width: 68px;
-  height: 68px;
+  width: 76px;
+  height: auto;
   margin-bottom: 12px;
   display: block;
   flex-shrink: 0;
 }
 
 .auth-logo h1 {
+  font-family: 'Noto Sans Bengali', sans-serif;
   font-size: 2.2rem;
   font-weight: 700;
   background: linear-gradient(135deg, #ffffff 40%, #94a3b8 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
 }
 
 .auth-brand-name {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.2em;
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
   margin-top: 4px;
 }
 
@@ -1227,6 +1228,16 @@ select,
   background: rgba(244, 63, 94, 0.15);
   color: var(--accent-rose);
   border-color: rgba(244, 63, 94, 0.3);
+}
+
+.admin-tabs {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px;
+  background: rgba(0, 0, 0, 0.1);
+  margin-bottom: 24px;
 }
 
 /* Layout Grid */
@@ -4977,19 +4988,34 @@ select,
   }
 
   .admin-tabs {
-    padding: 0 8px !important;
-    margin-bottom: 12px !important;
-    gap: 4px !important;
-    overflow-x: auto;
-    flex-wrap: nowrap;
-    -webkit-overflow-scrolling: touch;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    flex-shrink: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    padding: 8px !important;
+    margin-bottom: 14px !important;
+    gap: 6px !important;
+    border-radius: 10px;
   }
 
   .admin-tab-btn {
-    padding: 7px 10px !important;
+    padding: 7px 11px !important;
     font-size: 0.76rem !important;
     white-space: nowrap;
     flex-shrink: 0;
+    border-radius: 8px !important;
+    background: var(--bg-tertiary) !important;
+  }
+
+  .admin-tab-btn.active {
+    background: var(--primary-soft) !important;
+  }
+
+  .admin-groups-view,
+  .admin-conversations-view,
+  .admin-deletion-requests-view {
+    padding: 4px 0 !important;
   }
 
   .admin-card,

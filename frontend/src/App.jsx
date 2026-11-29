@@ -18,7 +18,7 @@ import { YtdlpConfigEditor } from './components/Admin/YtdlpConfigEditor';
 import { AlaapLogo } from './components/Brand/AlaapLogo';
 import './App.css';
 
-const APP_VERSION = '1.1.95';
+const APP_VERSION = '1.1.103';
 
 const EMOJI_CATEGORIES = [
   {
@@ -1098,7 +1098,9 @@ function App() {
   };
   const audioChunksRef = useRef([]);
   const recordingTimerRef = useRef(null);
+  const recordingTimeRef = useRef(0);
   const isRecordingCancelledRef = useRef(false);
+  const pendingVoiceUploadsRef = useRef(new Map());
   
   // Socket & Scroll Refs
   const socketRef = useRef(null);
@@ -1121,19 +1123,16 @@ function App() {
   const [themePalette, setThemePalette] = useState(() => {
     try {
       const saved = localStorage.getItem('alaap_theme_palette');
-      return saved && saved !== 'paper-light' ? saved : 'graphite-teal';
+      return (saved === 'forest-moss' || saved === 'midnight-ink') ? saved : 'forest-moss';
     } catch {
-      return 'graphite-teal';
+      return 'forest-moss';
     }
   });
 
   useEffect(() => {
     const themeBgMap = {
-      'graphite-teal': '#0f0f10',
-      'warm-amber': '#12110f',
-      'midnight-ink': '#07080d',
       'forest-moss': '#0e100f',
-      'studio-terracotta': '#13100f'
+      'midnight-ink': '#07080d'
     };
     document.documentElement.setAttribute('data-theme', themePalette);
     try {
@@ -1141,7 +1140,7 @@ function App() {
     } catch {}
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', themeBgMap[themePalette] || '#0f0f10');
+      metaTheme.setAttribute('content', themeBgMap[themePalette] || '#0e100f');
     }
   }, [themePalette]);
 
@@ -2000,7 +1999,7 @@ function App() {
   const lastSeekTimeRef = useRef(0);
 
   const [jellyfinStatus, setJellyfinStatus] = useState({ configured: false, globalEnabled: false, userEnabled: false, canUseJellyfin: false });
-  const [externalVideosStatus, setExternalVideosStatus] = useState({ configured: true, globalEnabled: true, canUseExternalVideos: false });
+  const [externalVideosStatus, setExternalVideosStatus] = useState({ configured: true, globalEnabled: true, canUseExternalVideos: false, ytDownloadEnabled: true });
 
   const fetchJellyfinStatus = async () => {
     if (!token) return;
@@ -2649,15 +2648,37 @@ function App() {
 
   // Voice recording functions
   const startRecording = async () => {
+    if (isRecording) return;
+
+    // Show the recording bar immediately on tap (zero wait for mobile PWA getUserMedia warm-up)
+    audioChunksRef.current = [];
+    isRecordingCancelledRef.current = false;
+    recordingTimeRef.current = 0;
+    setIsRecording(true);
+    setIsRecordingPaused(false);
+    setRecordingTime(0);
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioChunksRef.current = [];
-      isRecordingCancelledRef.current = false;
-      const options = { mimeType: 'audio/webm' };
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true
+        }
+      });
+
+      // If user tapped cancel while the microphone was still initializing, release immediately
+      if (isRecordingCancelledRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+
+      const options = typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.('audio/webm')
+        ? { mimeType: 'audio/webm' }
+        : undefined;
       
       let recorder;
       try {
-        recorder = new MediaRecorder(stream, options);
+        recorder = options ? new MediaRecorder(stream, options) : new MediaRecorder(stream);
       } catch (e) {
         recorder = new MediaRecorder(stream);
       }
@@ -2671,6 +2692,7 @@ function App() {
       };
       
       recorder.onstop = async () => {
+        const recordedDuration = Math.max(1, recordingTimeRef.current);
         stream.getTracks().forEach(track => track.stop());
         
         if (isRecordingCancelledRef.current) {
@@ -2679,38 +2701,49 @@ function App() {
         
         if (audioChunksRef.current.length === 0) return;
         
-        const audioBlob = new Blob(audioChunksRef.current, { type: recorder.mimeType });
+        const audioBlob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         if (audioBlob.size < 1000) {
           return;
         }
         
-        await sendVoiceBlob(audioBlob);
+        await sendVoiceBlob(audioBlob, recordedDuration);
       };
       
       recorder.start(250);
-      setIsRecording(true);
-      setRecordingTime(0);
       
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+      }
       recordingTimerRef.current = setInterval(() => {
-        setRecordingTime(prev => prev + 1);
+        recordingTimeRef.current += 1;
+        setRecordingTime(recordingTimeRef.current);
       }, 1000);
       
     } catch (err) {
       console.error('Failed to start recording:', err);
+      cleanupRecordingState();
       alert('Could not access microphone. Please check permissions.');
     }
   };
 
   const cancelRecording = () => {
-    if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') return;
     isRecordingCancelledRef.current = true;
     audioChunksRef.current = [];
-    mediaRecorderRef.current.stop();
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch (e) {}
+    }
+    mediaRecorderRef.current = null;
     cleanupRecordingState();
   };
   
   const stopAndSendRecording = () => {
-    if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') return;
+    if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') {
+      isRecordingCancelledRef.current = true;
+      cleanupRecordingState();
+      return;
+    }
     mediaRecorderRef.current.stop();
     cleanupRecordingState();
   };
@@ -2730,7 +2763,8 @@ function App() {
     mediaRecorderRef.current.resume();
     setIsRecordingPaused(false);
     recordingTimerRef.current = setInterval(() => {
-      setRecordingTime(prev => prev + 1);
+      recordingTimeRef.current += 1;
+      setRecordingTime(recordingTimeRef.current);
     }, 1000);
   };
   
@@ -2744,21 +2778,60 @@ function App() {
     }
   };
 
-  const sendVoiceBlob = async (audioBlob) => {
-    if (!activeChat) return;
-    
-    setUploading(true);
-    setUploadProgress(20);
-    
+  const sendVoiceBlob = async (audioBlob, recordedDuration = 0) => {
+    const targetChat = activeChatRef.current || activeChat;
+    if (!targetChat?._id) return;
+    const targetChatId = String(targetChat._id);
+    const replySnapshot = replyingToMessage;
+    const tempId = `temp-voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const blobUrl = URL.createObjectURL(audioBlob);
+
+    // Immediately show the voice message bubble in chat with an uploading wheel in the play button
+    const optimisticMsg = {
+      _id: tempId,
+      chat: targetChatId,
+      sender: {
+        _id: user?.id || user?._id,
+        username: user?.username,
+        profilePic: user?.profilePic
+      },
+      content: '',
+      fileUrl: blobUrl,
+      fileName: 'Voice Message.webm',
+      fileType: audioBlob.type || 'audio/webm',
+      fileSize: audioBlob.size,
+      replyTo: replySnapshot || null,
+      createdAt: new Date().toISOString(),
+      isUploading: true,
+      localDuration: recordedDuration
+    };
+
+    setReplyingToMessage(null);
+    if (activeChatRef.current && String(activeChatRef.current._id) === targetChatId) {
+      setMessages(prev => {
+        const next = [...prev, optimisticMsg];
+        messagesCacheRef.current[targetChatId] = next;
+        return next;
+      });
+      scrollToBottom(true);
+    }
+
     const file = new File([audioBlob], `voice-msg-${Date.now()}.webm`, {
       type: audioBlob.type || 'audio/webm'
     });
     
     const formData = new FormData();
     formData.append('file', file);
+
+    const removeOptimisticVoice = () => {
+      setMessages(prev => prev.filter(m => m._id !== tempId));
+      if (Array.isArray(messagesCacheRef.current[targetChatId])) {
+        messagesCacheRef.current[targetChatId] = messagesCacheRef.current[targetChatId].filter(m => m._id !== tempId);
+      }
+      URL.revokeObjectURL(blobUrl);
+    };
     
     try {
-      setUploadProgress(50);
       const response = await fetch(`${API_BASE_URL}/upload`, {
         method: 'POST',
         headers: {
@@ -2767,39 +2840,37 @@ function App() {
         body: formData
       });
       
-      setUploadProgress(90);
-      
       if (response.ok) {
         const uploadData = await response.json();
+        pendingVoiceUploadsRef.current.set(uploadData.fileUrl, { tempId, blobUrl });
         
         const messageData = {
-          chatId: activeChat._id,
+          chatId: targetChatId,
           content: '',
           fileUrl: uploadData.fileUrl,
           fileName: 'Voice Message.webm',
           fileType: uploadData.fileType || 'audio/webm',
           fileSize: uploadData.fileSize,
-          replyTo: replyingToMessage ? replyingToMessage._id : null
+          replyTo: replySnapshot ? replySnapshot._id : null
         };
         
         socketRef.current.emit('send_message', messageData, (ack) => {
           if (ack?.ok && ack.message) {
-            applyConfirmedMessage(ack.message);
+            applyConfirmedMessage(ack.message, tempId);
+          } else if (ack && !ack.ok) {
+            pendingVoiceUploadsRef.current.delete(uploadData.fileUrl);
+            removeOptimisticVoice();
+            alert(ack.error || 'Failed to send voice message.');
           }
         });
-        setReplyingToMessage(null);
-        setUploadProgress(100);
       } else {
+        removeOptimisticVoice();
         alert('Failed to upload voice message.');
       }
     } catch (err) {
       console.error('Error uploading voice message:', err);
+      removeOptimisticVoice();
       alert('Error sending voice message.');
-    } finally {
-      setTimeout(() => {
-        setUploading(false);
-        setUploadProgress(0);
-      }, 500);
     }
   };
 
@@ -3296,17 +3367,45 @@ function App() {
     }
   };
 
-  const applyConfirmedMessage = (message) => {
+  const applyConfirmedMessage = (message, explicitTempId = null) => {
     if (!message || !message._id) return;
     const msgChatId = String(message.chat?._id || message.chat || '');
     if (!msgChatId) return;
 
+    const pendingVoice = message.fileUrl ? pendingVoiceUploadsRef.current.get(message.fileUrl) : null;
+    const replaceTempId = explicitTempId || pendingVoice?.tempId || null;
+    if (pendingVoice) {
+      pendingVoiceUploadsRef.current.delete(message.fileUrl);
+      if (pendingVoice.blobUrl) {
+        setTimeout(() => URL.revokeObjectURL(pendingVoice.blobUrl), 1000);
+      }
+    }
+
+    const mergeIntoList = (prev) => {
+      if (!Array.isArray(prev)) return [message];
+      const hasReal = prev.some(m => String(m._id) === String(message._id));
+      if (replaceTempId) {
+        const idx = prev.findIndex(m => m._id === replaceTempId);
+        if (idx !== -1) {
+          if (hasReal) return prev.filter(m => m._id !== replaceTempId);
+          const next = [...prev];
+          next[idx] = message;
+          return next;
+        }
+      }
+      if (hasReal) return prev;
+      return [...prev, message];
+    };
+
+    if (Array.isArray(messagesCacheRef.current[msgChatId])) {
+      messagesCacheRef.current[msgChatId] = mergeIntoList(messagesCacheRef.current[msgChatId]);
+    }
+
     if (activeChatRef.current && String(activeChatRef.current._id) === msgChatId) {
-      setMessages(prev => {
-        if (prev.some(m => String(m._id) === String(message._id))) return prev;
-        return [...prev, message];
-      });
-      scrollToBottom();
+      setMessages(prev => mergeIntoList(prev));
+      if (!replaceTempId) {
+        scrollToBottom();
+      }
     }
 
     setChats(prevChats => {
@@ -4019,6 +4118,12 @@ function App() {
 
     socket.on('external_videos_status_updated', () => {
       fetchExternalVideosStatus();
+    });
+
+    socket.on('admin_settings_updated', () => {
+      fetchExternalVideosStatus();
+      fetchJellyfinStatus();
+      fetchSystemSignupSettings();
     });
 
     // Voice Call Room Real-time Status Handler
@@ -5761,10 +5866,44 @@ function App() {
     setVideoBufferedRanges(endPct > 0 ? [{ start: 0, end: endPct }] : []);
   };
 
+  const resolveDirectSyncPlaySource = (rawInput) => {
+    const trimmed = String(rawInput || '').trim();
+    if (trimmed.startsWith('jellyfin:') || trimmed.includes('/api/jellyfin/stream/')) {
+      const itemId = trimmed
+        .replace(/^jellyfin:/, '')
+        .replace(/.*\/api\/jellyfin\/stream\//, '')
+        .split('?')[0]
+        .trim();
+      return {
+        isDirectStream: true,
+        canonicalId: `jellyfin:${itemId}`,
+        streamUrl: `/api/jellyfin/stream/${encodeURIComponent(itemId)}`
+      };
+    }
+    if (trimmed.startsWith('external:') || trimmed.includes('/api/external-videos/stream/')) {
+      const rawFilename = trimmed
+        .replace(/^external:/, '')
+        .replace(/.*\/api\/external-videos\/stream\//, '')
+        .split('?')[0]
+        .trim();
+      const decodedFilename = decodeURIComponent(rawFilename);
+      return {
+        isDirectStream: true,
+        canonicalId: `external:${decodedFilename}`,
+        streamUrl: `/api/external-videos/stream/${encodeURIComponent(decodedFilename)}`
+      };
+    }
+    return {
+      isDirectStream: false,
+      canonicalId: trimmed,
+      streamUrl: ''
+    };
+  };
+
   const handleChangeVideo = (url, durationOverride = null) => {
     if (!url || !activeChatRef.current?._id) return;
-    const targetVideoId = url.trim();
     const chatId = activeChatRef.current._id;
+    const { isDirectStream, canonicalId: targetVideoId, streamUrl } = resolveDirectSyncPlaySource(url);
 
     if (durationOverride && durationOverride > 0) {
       jellyfinDurationRef.current = durationOverride;
@@ -5788,11 +5927,6 @@ function App() {
       durationSec: durationOverride
     });
 
-    const isDirectStream = targetVideoId.startsWith('jellyfin:') || 
-                           targetVideoId.includes('/api/jellyfin/stream/') ||
-                           targetVideoId.startsWith('external:') || 
-                           targetVideoId.includes('/api/external-videos/stream/');
-
     authoritativeSyncRef.current = {
       chatId,
       videoId: targetVideoId,
@@ -5806,7 +5940,7 @@ function App() {
     pendingSyncApplyRef.current = { ...authoritativeSyncRef.current };
 
     setSyncPlayVideoId(targetVideoId);
-    setSyncPlayVideoUrl(isDirectStream ? targetVideoId : '');
+    setSyncPlayVideoUrl(isDirectStream ? streamUrl : '');
     setSyncPlayDownloadStatus(isDirectStream ? 'completed' : 'downloading');
     setSyncPlayDownloadProgress(isDirectStream ? 100 : 0);
     setSyncPlayDownloadError('');
@@ -6463,16 +6597,16 @@ function App() {
                     </div>
                     <div className="user-info">
                       <h3 className="username">{user?.username || 'Loading...'}</h3>
-                      {user?.isAdmin && (
-                        <span className={`admin-badge ${user?.role === 'Admin' ? 'subadmin' : ''}`}>
-                          <Shield size={10} /> {user?.role || 'Root'}
+                      {(user?.role === 'Root' || (user?.isAdmin && user?.role !== 'Regular')) && (
+                        <span className="admin-badge">
+                          <Shield size={10} /> Root
                         </span>
                       )}
                     </div>
                   </div>
                 )}
                 <div className="header-actions">
-                  {user?.isAdmin && sidebarState === 'full' && (
+                  {(user?.role === 'Root' || (user?.isAdmin && user?.role !== 'Regular')) && sidebarState === 'full' && (
                     <button 
                       className={`icon-btn ${isAdminOpen ? 'active' : ''}`} 
                       title="Root Dashboard"
@@ -6715,15 +6849,12 @@ function App() {
                           )}
                         </span>
                         {(() => {
-                          const isRoot = resultItem.role === 'Root' || resultItem.username === 'rkdarpan';
-                          const isAdmin = resultItem.role === 'Admin' || (resultItem.isAdmin && !isRoot);
-                          const displayRole = isRoot ? 'Root' : isAdmin ? 'Admin' : null;
-
-                          if (!displayRole) return null;
+                          const isRoot = resultItem.role === 'Root';
+                          if (!isRoot) return null;
 
                           return (
-                            <span className={`badge-admin ${isRoot ? 'root' : 'subadmin'}`}>
-                              {displayRole}
+                            <span className="badge-admin root">
+                              Root
                             </span>
                           );
                         })()}
@@ -6936,6 +7067,7 @@ function App() {
               token={token} 
               user={user}
               onUpdateJellyfinStatus={fetchJellyfinStatus}
+              onUpdateExternalVideosStatus={fetchExternalVideosStatus}
               onClose={() => {
                 setIsAdminOpen(false);
                 fetchSystemSignupSettings();
@@ -7192,7 +7324,11 @@ function App() {
                           {/* Render files */}
                           {msg.fileUrl && (
                             msg.fileType.startsWith('audio/') ? (
-                              <AudioMessagePlayer src={msg.fileUrl} />
+                              <AudioMessagePlayer
+                                src={msg.fileUrl}
+                                isUploading={Boolean(msg.isUploading)}
+                                initialDuration={msg.localDuration || 0}
+                              />
                             ) : msg.fileType.startsWith('image/') ? (
                               <div className="file-attachment image-only-attachment">
                                 <div className="attachment-image-wrapper" onClick={() => {
@@ -7825,7 +7961,7 @@ function App() {
                             minute: '2-digit',
                             hour12: true
                           }) : '';
-                          const isCurrentlyPlaying = syncPlayVideoId === item.videoId;
+                          const isCurrentlyPlaying = syncPlayVideoId === item.videoId || Boolean(item.videoUrl && syncPlayVideoUrl === item.videoUrl);
                           
                           return (
                             <div 
@@ -7896,7 +8032,7 @@ function App() {
                                   onClick={() => {
                                     showSyncPlayHistoryTabRef.current = false;
                                     setShowSyncPlayHistoryTab(false);
-                                    handleChangeVideo(item.videoId);
+                                    handleChangeVideo(item.videoUrl || item.videoId, item.durationSec || null);
                                   }}
                                 >
                                   Replay Video
@@ -8040,8 +8176,9 @@ function App() {
                         )}
 
                         <video
+                          key={syncPlayVideoUrl}
                           ref={videoPlayerRef}
-                          src={`${API_BASE_URL.replace('/api', '')}${syncPlayVideoUrl}`}
+                          src={`${API_BASE_URL.replace(/\/api\/?$/, '')}${syncPlayVideoUrl}`}
                           crossOrigin="anonymous"
                           style={{ width: '100%', height: '100%', objectFit: 'contain', cursor: 'pointer' }}
                           onPlay={handleVideoPlay}
@@ -8510,7 +8647,7 @@ function App() {
                                     )}
                                     {isAudioOnly ? (
                                       <div className="floating-chat-audio-wrap">
-                                        <AudioMessagePlayer src={msg.fileUrl} />
+                                        <AudioMessagePlayer src={msg.fileUrl} isUploading={Boolean(msg.isUploading)} initialDuration={msg.localDuration || 0} />
                                       </div>
                                     ) : (
                                     <div style={{
@@ -8565,7 +8702,7 @@ function App() {
                                       {/* Audio Message (with caption) */}
                                       {isAudio && (
                                         <div className="floating-chat-audio-wrap">
-                                          <AudioMessagePlayer src={msg.fileUrl} />
+                                          <AudioMessagePlayer src={msg.fileUrl} isUploading={Boolean(msg.isUploading)} initialDuration={msg.localDuration || 0} />
                                         </div>
                                       )}
 
@@ -9125,8 +9262,8 @@ function App() {
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                 {isCreator && <span className="role-badge admin" style={{ fontSize: '0.55rem', padding: '2px 4px' }}>Creator</span>}
                                 {!isCreator && isAdminMem && (
-                                  <span className={`role-badge admin ${m.role === 'Admin' ? 'subadmin' : ''}`} style={{ fontSize: '0.55rem', padding: '2px 4px' }}>
-                                    {m.role || 'Admin'}
+                                  <span className="role-badge admin" style={{ fontSize: '0.55rem', padding: '2px 4px' }}>
+                                    {m.role === 'Root' ? 'Root' : 'Group Admin'}
                                   </span>
                                 )}
                                 {isStealthMem && <span className="role-badge user" style={{ fontSize: '0.55rem', padding: '2px 4px' }}>Hidden</span>}
@@ -10396,9 +10533,9 @@ function AuthScreen({ setToken, setUser, systemSettings, fetchSystemSignupSettin
     <div className="auth-screen-wrapper">
       <div className="auth-card glass-panel animate-fade-in">
         <div className="auth-logo">
-          <AlaapLogo size={68} className="auth-logo-mark" />
+          <AlaapLogo size={76} showTile={false} className="auth-logo-mark" />
           <h1>আলাপ</h1>
-          <p className="auth-brand-name">Alaap Messenger</p>
+          <p className="auth-brand-name">A Multidimensional Messaging App</p>
         </div>
 
         {error && (
@@ -10498,12 +10635,23 @@ function AuthScreen({ setToken, setUser, systemSettings, fetchSystemSignupSettin
 // -------------------------------------------------------------
 // Admin Dashboard Component Panel
 // -------------------------------------------------------------
-function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenChat, socket, onUpdateJellyfinStatus }) {
+function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenChat, socket, onUpdateJellyfinStatus, onUpdateExternalVideosStatus }) {
   const alert = (message) => {
     showAlert(message);
   };
   const [stats, setStats] = useState({ totalUsers: 0, totalChats: 0, totalMessages: 0 });
-  const [settings, setSettings] = useState({ signupEnabled: true, inviteOnlyEnabled: false, inviteCodes: [], jellyfinUrl: '', jellyfinUsername: '', jellyfinPassword: '', jellyfinApiKey: '', jellyfinEnabled: false });
+  const [settings, setSettings] = useState({
+    signupEnabled: true,
+    inviteOnlyEnabled: false,
+    inviteCodes: [],
+    ytDownloadEnabled: true,
+    serverFolderEnabled: true,
+    jellyfinUrl: '',
+    jellyfinUsername: '',
+    jellyfinPassword: '',
+    jellyfinApiKey: '',
+    jellyfinEnabled: false
+  });
   const [users, setUsers] = useState([]);
 
   const [adminJellyfinUrlInput, setAdminJellyfinUrlInput] = useState('');
@@ -10586,7 +10734,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
       });
       if (response.ok) {
         fetchAdminData();
-        if (typeof fetchExternalVideosStatus === 'function') fetchExternalVideosStatus();
+        if (typeof onUpdateExternalVideosStatus === 'function') onUpdateExternalVideosStatus();
       } else {
         const data = await response.json();
         setUsers(prev => prev.map(u => u._id === targetUser._id ? { ...u, externalVideosEnabled: targetUser.externalVideosEnabled } : u));
@@ -10617,7 +10765,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
       });
       if (response.ok) {
         fetchAdminData();
-        if (typeof fetchExternalVideosStatus === 'function') fetchExternalVideosStatus();
+        if (typeof onUpdateExternalVideosStatus === 'function') onUpdateExternalVideosStatus();
       } else {
         const data = await response.json();
         setUsers(prev => prev.map(u => u._id === targetUser._id ? { ...u, externalVideosUploadEnabled: targetUser.externalVideosUploadEnabled } : u));
@@ -10915,24 +11063,11 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
       alert("The primary system administrator account cannot be edited by other users.");
       return;
     }
-    if (user?.role === 'Admin') {
-      const isSelf = u._id === user?.id || u._id === user?._id;
-      if (!isSelf) {
-        if (u.role === 'Root') {
-          alert("You do not have permission to edit root class user");
-          return;
-        }
-        if (u.role === 'Admin' || u.isAdmin) {
-          alert("You do not have permission to edit Admin class user");
-          return;
-        }
-      }
-    }
     setEditingUser(u);
     setEditUsername(u.username);
     setEditPassword('');
-    setEditIsAdmin(u.isAdmin);
-    setEditRole(u.role || (u.isAdmin ? 'Root' : 'Regular'));
+    setEditIsAdmin(u.role === 'Root');
+    setEditRole(u.role === 'Root' ? 'Root' : 'Regular');
     setEditUserError('');
     setEditUserSuccess('');
   };
@@ -10995,7 +11130,11 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
       if (response.ok) {
         const data = await response.json();
         setStats(data.stats);
-        setSettings(data.settings);
+        setSettings({
+          ...data.settings,
+          ytDownloadEnabled: data.settings?.ytDownloadEnabled !== false,
+          serverFolderEnabled: data.settings?.serverFolderEnabled !== false
+        });
         setUsers(data.users);
         setAdminJellyfinUrlInput(data.settings?.jellyfinUrl || '');
         setAdminJellyfinUsernameInput(data.settings?.jellyfinUsername || '');
@@ -11088,9 +11227,8 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
 
   const handleToggleSetting = async (key, currentValue) => {
     const updatedValue = !currentValue;
-    const body = key === 'signupEnabled' 
-      ? { signupEnabled: updatedValue } 
-      : { inviteOnlyEnabled: updatedValue };
+    const body = { [key]: updatedValue };
+    setSettings(prev => ({ ...prev, [key]: updatedValue }));
 
     try {
       const response = await fetch(`${API_BASE_URL}/admin/settings`, {
@@ -11103,10 +11241,15 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
       });
 
       if (response.ok) {
-        setSettings(prev => ({ ...prev, [key]: updatedValue }));
+        if ((key === 'ytDownloadEnabled' || key === 'serverFolderEnabled') && typeof onUpdateExternalVideosStatus === 'function') {
+          onUpdateExternalVideosStatus();
+        }
+      } else {
+        setSettings(prev => ({ ...prev, [key]: currentValue }));
       }
     } catch (err) {
       console.error(err);
+      setSettings(prev => ({ ...prev, [key]: currentValue }));
     }
   };
 
@@ -11196,17 +11339,6 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
       return;
     }
 
-    if (user?.role === 'Admin') {
-      if (u.role === 'Root') {
-        alert("You do not have permission to delete root class user");
-        return;
-      }
-      if (u.role === 'Admin' || u.isAdmin) {
-        alert("You do not have permission to delete Admin class user");
-        return;
-      }
-    }
-
     if (!await showConfirm(`Are you sure you want to delete user "${username}"? All their messages will be cleaned up.`)) {
       return;
     }
@@ -11254,7 +11386,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
         </button>
       </div>
 
-      <div className="admin-tabs border-b" style={{ display: 'flex', gap: '8px', padding: '0 24px', background: 'rgba(0,0,0,0.1)', marginBottom: '24px' }}>
+      <div className="admin-tabs border-b">
         <button 
           className={`admin-tab-btn ${activeTab === 'system' ? 'active' : ''}`}
           onClick={() => setActiveTab('system')}
@@ -11262,52 +11394,44 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
         >
           System & Users
         </button>
-        {user?.role !== 'Admin' && (
-          <>
-            <button 
-              className={`admin-tab-btn ${activeTab === 'groups' ? 'active' : ''}`}
-              onClick={() => setActiveTab('groups')}
-              style={{ padding: '12px 16px', borderBottom: activeTab === 'groups' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'groups' ? 'var(--text-primary)' : 'var(--text-muted)' }}
-            >
-              Group Chats
-            </button>
-            <button 
-              className={`admin-tab-btn ${activeTab === 'conversations' ? 'active' : ''}`}
-              onClick={() => setActiveTab('conversations')}
-              style={{ padding: '12px 16px', borderBottom: activeTab === 'conversations' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'conversations' ? 'var(--text-primary)' : 'var(--text-muted)' }}
-            >
-              User Conversations
-            </button>
-            {user?.role === 'Root' && (
-              <>
-                <button 
-                  className={`admin-tab-btn ${activeTab === 'deletion_requests' ? 'active' : ''}`}
-                  onClick={() => {
-                    setActiveTab('deletion_requests');
-                    fetchDeletionRequests();
-                  }}
-                  style={{ padding: '12px 16px', borderBottom: activeTab === 'deletion_requests' ? '2px solid #ef4444' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'deletion_requests' ? '#f87171' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-                >
-                  <Trash2 size={16} />
-                  <span>Video Deletion Requests</span>
-                  {deletionRequests.length > 0 && (
-                    <span style={{ background: '#ef4444', color: '#fff', fontSize: '11px', fontWeight: '700', padding: '2px 7px', borderRadius: '10px' }}>
-                      {deletionRequests.length}
-                    </span>
-                  )}
-                </button>
-                <button 
-                  className={`admin-tab-btn ${activeTab === 'ytdlp_config' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('ytdlp_config')}
-                  style={{ padding: '12px 16px', borderBottom: activeTab === 'ytdlp_config' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'ytdlp_config' ? 'var(--text-primary)' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-                >
-                  <FileCode size={16} />
-                  <span>yt-dlp Config</span>
-                </button>
-              </>
-            )}
-          </>
-        )}
+        <button 
+          className={`admin-tab-btn ${activeTab === 'groups' ? 'active' : ''}`}
+          onClick={() => setActiveTab('groups')}
+          style={{ padding: '12px 16px', borderBottom: activeTab === 'groups' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'groups' ? 'var(--text-primary)' : 'var(--text-muted)' }}
+        >
+          Group Chats
+        </button>
+        <button 
+          className={`admin-tab-btn ${activeTab === 'conversations' ? 'active' : ''}`}
+          onClick={() => setActiveTab('conversations')}
+          style={{ padding: '12px 16px', borderBottom: activeTab === 'conversations' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'conversations' ? 'var(--text-primary)' : 'var(--text-muted)' }}
+        >
+          User Conversations
+        </button>
+        <button 
+          className={`admin-tab-btn ${activeTab === 'deletion_requests' ? 'active' : ''}`}
+          onClick={() => {
+            setActiveTab('deletion_requests');
+            fetchDeletionRequests();
+          }}
+          style={{ padding: '12px 16px', borderBottom: activeTab === 'deletion_requests' ? '2px solid #ef4444' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'deletion_requests' ? '#f87171' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+        >
+          <Trash2 size={16} />
+          <span>Video Deletion Requests</span>
+          {deletionRequests.length > 0 && (
+            <span style={{ background: '#ef4444', color: '#fff', fontSize: '11px', fontWeight: '700', padding: '2px 7px', borderRadius: '10px' }}>
+              {deletionRequests.length}
+            </span>
+          )}
+        </button>
+        <button 
+          className={`admin-tab-btn ${activeTab === 'ytdlp_config' ? 'active' : ''}`}
+          onClick={() => setActiveTab('ytdlp_config')}
+          style={{ padding: '12px 16px', borderBottom: activeTab === 'ytdlp_config' ? '2px solid var(--primary)' : '2px solid transparent', background: 'none', borderTop: 'none', borderLeft: 'none', borderRight: 'none', cursor: 'pointer', fontWeight: '600', color: activeTab === 'ytdlp_config' ? 'var(--text-primary)' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+        >
+          <FileCode size={16} />
+          <span>yt-dlp Config</span>
+        </button>
       </div>
 
       {activeTab === 'system' && (
@@ -11392,28 +11516,59 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
             )}
           </div>
 
+          {/* SyncPlay Media Sources Controls (above Jellyfin Server Integration) */}
+          <div className="admin-card glass-panel config-card">
+            <h3>SyncPlay Media Sources</h3>
+
+            <div className="toggle-setting-row">
+              <div className="setting-details">
+                <h4>YouTube Video Download</h4>
+                <p>Allow users to download and play YouTube or external video links in SyncPlay.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleToggleSetting('ytDownloadEnabled', settings.ytDownloadEnabled !== false)}
+                className={`toggle-btn ${settings.ytDownloadEnabled !== false ? 'active' : ''}`}
+              >
+                {settings.ytDownloadEnabled !== false ? <ToggleRight size={38} className="toggle-on" /> : <ToggleLeft size={38} className="toggle-off" />}
+              </button>
+            </div>
+
+            <div className="toggle-setting-row border-t pt-4 mt-4">
+              <div className="setting-details">
+                <h4>Server Folder Access</h4>
+                <p>Allow permitted users to browse, stream, and upload videos in the server folder.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleToggleSetting('serverFolderEnabled', settings.serverFolderEnabled !== false)}
+                className={`toggle-btn ${settings.serverFolderEnabled !== false ? 'active' : ''}`}
+              >
+                {settings.serverFolderEnabled !== false ? <ToggleRight size={38} className="toggle-on" /> : <ToggleLeft size={38} className="toggle-off" />}
+              </button>
+            </div>
+          </div>
+
           {/* Jellyfin Integration Config */}
-          <div className="admin-card glass-panel config-card mt-6" style={{ marginTop: '20px' }}>
+          <div className="admin-card glass-panel config-card">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <JellyfinLogo size={22} />
                 <h3 style={{ margin: 0 }}>Jellyfin Server Integration</h3>
               </div>
-              {user?.role === 'Root' && (
-                <button
-                  type="button"
-                  onClick={handleToggleGlobalJellyfin}
-                  className={`toggle-btn ${adminJellyfinEnabledInput ? 'active' : ''}`}
-                  title={adminJellyfinEnabledInput ? 'Disable Jellyfin Globally' : 'Enable Jellyfin Globally'}
-                  style={{ padding: 0 }}
-                >
-                  {adminJellyfinEnabledInput ? (
-                    <ToggleRight size={32} className="toggle-on" />
-                  ) : (
-                    <ToggleLeft size={32} className="toggle-off" />
-                  )}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleToggleGlobalJellyfin}
+                className={`toggle-btn ${adminJellyfinEnabledInput ? 'active' : ''}`}
+                title={adminJellyfinEnabledInput ? 'Disable Jellyfin Globally' : 'Enable Jellyfin Globally'}
+                style={{ padding: 0 }}
+              >
+                {adminJellyfinEnabledInput ? (
+                  <ToggleRight size={32} className="toggle-on" />
+                ) : (
+                  <ToggleLeft size={32} className="toggle-off" />
+                )}
+              </button>
             </div>
             <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
               Configure your self-hosted Jellyfin media server and enable or disable the feature globally across Alaap.
@@ -11507,21 +11662,18 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
               </div>
               
               <div className="admin-checkbox-row">
-                {user?.role !== 'Admin' && (
-                  <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '8px', marginBottom: 0 }}>
-                    <label style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', margin: 0, whiteSpace: 'nowrap' }}>User Class:</label>
-                    <select 
-                      className="input-field input-sm"
-                      value={createUserRole}
-                      onChange={(e) => setCreateUserRole(e.target.value)}
-                      style={{ minWidth: '120px', padding: '4px 8px', background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
-                    >
-                      <option value="Regular">Regular</option>
-                      <option value="Admin">Admin</option>
-                      <option value="Root">Root</option>
-                    </select>
-                  </div>
-                )}
+                <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '8px', marginBottom: 0 }}>
+                  <label style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', margin: 0, whiteSpace: 'nowrap' }}>User Class:</label>
+                  <select 
+                    className="input-field input-sm"
+                    value={createUserRole}
+                    onChange={(e) => setCreateUserRole(e.target.value)}
+                    style={{ minWidth: '120px', padding: '4px 8px', background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="Regular">Regular</option>
+                    <option value="Root">Root</option>
+                  </select>
+                </div>
                 <button type="submit" className="btn btn-primary btn-sm">Create User</button>
               </div>
             </form>
@@ -11556,16 +11708,16 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                         {u._id}
                       </td>
                       <td>
-                        <span className={`role-badge ${u.role === 'Admin' ? 'admin subadmin' : u.isAdmin ? 'admin' : 'user'}`}>
-                          {u.role || (u.isAdmin ? 'Root' : 'Regular')}
+                        <span className={`role-badge ${u.role === 'Root' ? 'admin' : 'user'}`}>
+                          {u.role === 'Root' ? 'Root' : 'Regular'}
                         </span>
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        {u.role === 'Root' || u.isAdmin ? (
+                        {u.role === 'Root' ? (
                           <span style={{ fontSize: '0.75rem', color: '#4ade80', fontWeight: '600', background: 'rgba(34,197,94,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(34,197,94,0.2)' }}>
                             Enabled
                           </span>
-                        ) : user?.role === 'Root' ? (
+                        ) : (
                           <button
                             type="button"
                             onClick={() => handleToggleUserJellyfin(u)}
@@ -11587,23 +11739,15 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                           >
                             {u.jellyfinEnabled ? '✓ Enabled' : '✕ Disabled'}
                           </button>
-                        ) : u.jellyfinEnabled ? (
-                          <span style={{ fontSize: '0.75rem', color: '#00a4dc', fontWeight: '600', background: 'rgba(0,164,220,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(0,164,220,0.2)' }}>
-                            Enabled
-                          </span>
-                        ) : (
-                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
-                            Disabled
-                          </span>
                         )}
                       </td>
                       <td style={{ textAlign: 'center' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                          {u.role === 'Root' || u.isAdmin ? (
+                          {u.role === 'Root' ? (
                             <span style={{ fontSize: '0.75rem', color: '#4ade80', fontWeight: '600', background: 'rgba(34,197,94,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(34,197,94,0.2)' }}>
                               Enabled
                             </span>
-                          ) : user?.role === 'Root' ? (
+                          ) : (
                             <>
                               <button
                                 type="button"
@@ -11649,33 +11793,6 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                               >
                                 <Upload size={14} />
                               </button>
-                            </>
-                          ) : (
-                            <>
-                              {u.externalVideosEnabled ? (
-                                <span style={{ fontSize: '0.75rem', color: '#2dd4bf', fontWeight: '600', background: 'rgba(20,184,166,0.1)', padding: '2px 8px', borderRadius: '8px', border: '1px solid rgba(20,184,166,0.2)' }}>
-                                  Enabled
-                                </span>
-                              ) : (
-                                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
-                                  Disabled
-                                </span>
-                              )}
-
-                              <span
-                                style={{
-                                  opacity: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 1 : 0.4,
-                                  border: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '1px solid rgba(20,184,166,0.4)' : '1px solid var(--glass-border)',
-                                  background: u.externalVideosEnabled && u.externalVideosUploadEnabled ? 'rgba(20,184,166,0.18)' : 'rgba(255,255,255,0.05)',
-                                  color: u.externalVideosEnabled && u.externalVideosUploadEnabled ? '#2dd4bf' : 'var(--text-muted)',
-                                  padding: '2px 6px',
-                                  borderRadius: '8px',
-                                  display: 'inline-flex',
-                                  alignItems: 'center'
-                                }}
-                              >
-                                <Upload size={12} />
-                              </span>
                             </>
                           )}
                         </div>
@@ -12019,7 +12136,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
         </div>
       )}
 
-      {activeTab === 'deletion_requests' && user?.role === 'Root' && (
+      {activeTab === 'deletion_requests' && (
         <div className="admin-deletion-requests-view animate-fade-in" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
           <div className="admin-card glass-panel" style={{ padding: '20px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
@@ -12082,8 +12199,8 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                               {req.requestedBy?.username || 'Unknown User'}
                             </span>
                             {req.requestedBy?.role && (
-                              <span className={`role-badge ${req.requestedBy.role === 'Root' ? 'root' : req.requestedBy.role === 'Admin' ? 'admin' : 'user'}`}>
-                                {req.requestedBy.role}
+                              <span className={`role-badge ${req.requestedBy.role === 'Root' ? 'root' : 'user'}`}>
+                                {req.requestedBy.role === 'Root' ? 'Root' : 'Regular'}
                               </span>
                             )}
                           </div>
@@ -12123,7 +12240,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
         </div>
       )}
 
-      {activeTab === 'ytdlp_config' && user?.role === 'Root' && (
+      {activeTab === 'ytdlp_config' && (
         <YtdlpConfigEditor token={token} socket={socket} />
       )}
 
@@ -12164,21 +12281,18 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                   />
                 </div>
 
-                {user?.role !== 'Admin' && (
-                  <div className="form-group" style={{ marginBottom: '15px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <label style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)' }}>User Class</label>
-                    <select 
-                      className="input-field"
-                      value={editRole}
-                      onChange={(e) => setEditRole(e.target.value)}
-                      style={{ width: '100%', padding: '10px 14px', background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: 'var(--radius-md)', outline: 'none' }}
-                    >
-                      <option value="Regular">Regular</option>
-                      <option value="Admin">Admin</option>
-                      <option value="Root">Root</option>
-                    </select>
-                  </div>
-                )}
+                <div className="form-group" style={{ marginBottom: '15px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <label style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)' }}>User Class</label>
+                  <select 
+                    className="input-field"
+                    value={editRole}
+                    onChange={(e) => setEditRole(e.target.value)}
+                    style={{ width: '100%', padding: '10px 14px', background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', borderRadius: 'var(--radius-md)', outline: 'none' }}
+                  >
+                    <option value="Regular">Regular</option>
+                    <option value="Root">Root</option>
+                  </select>
+                </div>
               </div>
               <div className="modal-footer border-t" style={{ padding: '15px 20px', display: 'flex', justifyContent: 'flex-end', gap: '12px', background: 'rgba(0,0,0,0.15)' }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setEditingUser(null)}>Cancel</button>
@@ -12212,11 +12326,8 @@ function SettingsCenter({
   setThemePalette
 }) {
   const COLOR_PALETTES = [
-    { id: 'graphite-teal', name: 'Graphite Teal', desc: 'Calm nocturnal neutral', swatches: ['#0f0f10', '#19191b', '#0d9488'] },
-    { id: 'warm-amber', name: 'Warm Amber', desc: 'Cozy late-night studio', swatches: ['#12110f', '#1c1a18', '#c26a1b'] },
-    { id: 'midnight-ink', name: 'Midnight Ink', desc: 'Deep ink & trust blue', swatches: ['#07080d', '#11141c', '#2563eb'] },
     { id: 'forest-moss', name: 'Forest Moss', desc: 'Quiet study & focus', swatches: ['#0e100f', '#181c1a', '#2f855a'] },
-    { id: 'studio-terracotta', name: 'Terracotta', desc: 'Warm clay & charcoal', swatches: ['#13100f', '#1f1a18', '#c2410c'] }
+    { id: 'midnight-ink', name: 'Midnight Ink', desc: 'Deep ink & trust blue', swatches: ['#07080d', '#11141c', '#2563eb'] }
   ];
   const [profileUsername, setProfileUsername] = useState(user?.username || '');
   const [profilePassword, setProfilePassword] = useState('');

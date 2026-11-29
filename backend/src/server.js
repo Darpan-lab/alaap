@@ -1450,9 +1450,17 @@ io.on('connection', async (socket) => {
 
         // Handle Jellyfin videos
         if (targetVideoId.startsWith('jellyfin:') || targetVideoId.includes('/api/jellyfin/stream/')) {
-          const itemId = targetVideoId.replace('jellyfin:', '').replace(/.*\/api\/jellyfin\/stream\//, '');
-          let title = 'Jellyfin Media';
-          let fetchedDurationSec = durationSec || 0;
+          const itemId = targetVideoId
+            .replace(/^jellyfin:/, '')
+            .replace(/.*\/api\/jellyfin\/stream\//, '')
+            .split('?')[0]
+            .trim();
+          const savedHistory = chat.syncPlay?.history || [];
+          const cachedJfEntry = [...savedHistory].reverse().find(
+            h => h.videoId === `jellyfin:${itemId}` || h.videoUrl === `/api/jellyfin/stream/${itemId}`
+          );
+          let title = cachedJfEntry?.videoTitle || 'Jellyfin Media';
+          let fetchedDurationSec = durationSec || cachedJfEntry?.durationSec || 0;
           try {
             const config = await getJellyfinConfig();
             if (config.isConfigured) {
@@ -1465,7 +1473,7 @@ io.on('connection', async (socket) => {
               });
               if (res.ok) {
                 const itemData = await res.json();
-                title = itemData.Name || 'Jellyfin Media';
+                title = itemData.Name || title;
                 if (itemData.SeriesName) {
                   const s = itemData.ParentIndexNumber ? `S${String(itemData.ParentIndexNumber).padStart(2, '0')}` : '';
                   const e = itemData.IndexNumber ? `E${String(itemData.IndexNumber).padStart(2, '0')}` : '';
@@ -1484,7 +1492,6 @@ io.on('connection', async (socket) => {
 
           const now = Date.now();
           const streamUrl = `/api/jellyfin/stream/${itemId}`;
-          const savedHistory = chat.syncPlay?.history || [];
           savedHistory.push({
             videoId: `jellyfin:${itemId}`,
             videoTitle: title,
@@ -1551,6 +1558,17 @@ io.on('connection', async (socket) => {
 
         // Handle External Server videos
         if (targetVideoId.startsWith('external:') || targetVideoId.includes('/api/external-videos/stream/')) {
+          const sfSetting = await Setting.findOne({ key: 'serverFolderEnabled' });
+          const serverFolderEnabled = sfSetting ? (String(sfSetting.value) === 'true' || sfSetting.value === true) : true;
+          if (!serverFolderEnabled) {
+            socket.emit('sync_play_download_progress', {
+              chatId: key,
+              status: 'failed',
+              progress: 0,
+              error: 'Server folder access is currently disabled in Alaap Control Center.'
+            });
+            return;
+          }
           const rawFilename = targetVideoId.replace('external:', '').replace(/.*\/api\/external-videos\/stream\//, '');
           const filename = decodeURIComponent(rawFilename);
           const ext = path.extname(filename);
@@ -1638,6 +1656,18 @@ io.on('connection', async (socket) => {
               targetVideoId = matchedEntry.videoId;
             }
           }
+        }
+
+        const ytSetting = await Setting.findOne({ key: 'ytDownloadEnabled' });
+        const ytDownloadEnabled = ytSetting ? (String(ytSetting.value) === 'true' || ytSetting.value === true) : true;
+        if (!ytDownloadEnabled) {
+          socket.emit('sync_play_download_progress', {
+            chatId: key,
+            status: 'failed',
+            progress: 0,
+            error: 'YouTube video download is currently disabled in Alaap Control Center.'
+          });
+          return;
         }
 
         const videoKey = getVideoKey(targetVideoId);
@@ -1805,6 +1835,27 @@ const seedDatabase = async () => {
     if (!inviteCodesSetting) {
       await new Setting({ key: 'inviteCodes', value: [] }).save();
       console.log('Seeded setting: inviteCodes = []');
+    }
+
+    let ytDownloadSetting = await Setting.findOne({ key: 'ytDownloadEnabled' });
+    if (!ytDownloadSetting) {
+      await new Setting({ key: 'ytDownloadEnabled', value: true }).save();
+      console.log('Seeded setting: ytDownloadEnabled = true');
+    }
+
+    let serverFolderSetting = await Setting.findOne({ key: 'serverFolderEnabled' });
+    if (!serverFolderSetting) {
+      await new Setting({ key: 'serverFolderEnabled', value: true }).save();
+      console.log('Seeded setting: serverFolderEnabled = true');
+    }
+
+    // Migrate any legacy 'Admin' user class accounts to 'Regular' (only 'Root' & 'Regular' exist)
+    const demotedRes = await User.updateMany(
+      { role: 'Admin' },
+      { $set: { role: 'Regular', isAdmin: false } }
+    );
+    if (demotedRes.modifiedCount > 0) {
+      console.log(`[Role Migration] Converted ${demotedRes.modifiedCount} legacy Admin user(s) to Regular.`);
     }
 
     // 2. Seed initial root user if database is empty

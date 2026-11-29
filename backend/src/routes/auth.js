@@ -80,6 +80,9 @@ router.post('/register', async (req, res) => {
       password: passwordHash,
       isAdmin,
       role,
+      jellyfinEnabled: true,
+      externalVideosEnabled: true,
+      externalVideosUploadEnabled: true,
       status: 'offline'
     });
 
@@ -131,12 +134,18 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'Invalid credentials. Incorrect password.' });
     }
 
-    if (user.isAdmin && (!user.role || user.role === 'Regular')) {
+    if (user.role === 'Admin') {
+      user.role = 'Regular';
+      user.isAdmin = false;
+      await user.save();
+    } else if (user.isAdmin && (!user.role || user.role === 'Regular')) {
       user.role = 'Root';
+      await user.save();
     }
+    const isRootUser = user.role === 'Root';
 
     const token = jwt.sign(
-      { id: user._id, username: user.username, isAdmin: user.isAdmin, role: user.role },
+      { id: user._id, username: user.username, isAdmin: isRootUser, role: user.role },
       process.env.JWT_SECRET || 'alaap_super_secret_session_key_987654321_jwt',
       { expiresIn: '30d' }
     );
@@ -147,7 +156,7 @@ router.post('/login', async (req, res) => {
       user: {
         id: user._id,
         username: user.username,
-        isAdmin: user.isAdmin,
+        isAdmin: isRootUser,
         role: user.role,
         profilePic: user.profilePic,
         status: user.status,

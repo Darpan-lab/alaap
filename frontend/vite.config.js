@@ -13,8 +13,8 @@ export default defineConfig({
         name: 'Alaap Messenger',
         short_name: 'Alaap',
         description: 'Alaap real-time communication messenger',
-        theme_color: '#0f0f10',
-        background_color: '#0f0f10',
+        theme_color: '#0e100f',
+        background_color: '#0e100f',
         display: 'standalone',
         orientation: 'portrait',
         scope: '/',
@@ -40,7 +40,7 @@ export default defineConfig({
         ]
       },
       workbox: {
-        cacheId: 'alaap-pwa-v1.1.95',
+        cacheId: 'alaap-pwa-v1.1.103',
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallbackDenylist: [/^\/api/, /^\/socket\.io/, /^\/uploads/],
         cleanupOutdatedCaches: true,

@@ -1,54 +1,54 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
   <defs>
     <linearGradient id="bgTile" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#171b1e" />
-      <stop offset="100%" stop-color="#0d0f11" />
+      <stop offset="0%" stop-color="#181c1a" />
+      <stop offset="100%" stop-color="#0e100f" />
     </linearGradient>
-    <radialGradient id="tealGlow" cx="50%" cy="28%" r="58%">
-      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0" />
+    <radialGradient id="mossGlow" cx="50%" cy="28%" r="58%">
+      <stop offset="0%" stop-color="#4cc38a" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#2f855a" stop-opacity="0" />
     </radialGradient>
     <linearGradient id="paperTopFlap" x1="256" y1="142" x2="256" y2="302" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="100%" stop-color="#e7eef4" />
+      <stop offset="0%" stop-color="#fafcfa" />
+      <stop offset="100%" stop-color="#e5eee8" />
     </linearGradient>
     <linearGradient id="paperBottomFold" x1="256" y1="246" x2="256" y2="378" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f4f7fa" />
-      <stop offset="100%" stop-color="#dce5ee" />
+      <stop offset="0%" stop-color="#f2f7f3" />
+      <stop offset="100%" stop-color="#d5e3da" />
     </linearGradient>
     <linearGradient id="paperLeftWing" x1="92" y1="154" x2="256" y2="366" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#eef3f7" />
-      <stop offset="100%" stop-color="#cfdbe6" />
+      <stop offset="0%" stop-color="#ebf3ed" />
+      <stop offset="100%" stop-color="#c9dad0" />
     </linearGradient>
     <linearGradient id="paperRightWing" x1="420" y1="154" x2="256" y2="366" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e3ebf2" />
-      <stop offset="100%" stop-color="#c3d1df" />
+      <stop offset="0%" stop-color="#e1ece5" />
+      <stop offset="100%" stop-color="#bdd1c5" />
     </linearGradient>
-    <linearGradient id="tealSeal" x1="232" y1="258" x2="280" y2="310" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2dd4bf" />
-      <stop offset="100%" stop-color="#0d9488" />
+    <linearGradient id="mossSeal" x1="232" y1="258" x2="280" y2="310" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4cc38a" />
+      <stop offset="100%" stop-color="#2f855a" />
     </linearGradient>
     <filter id="envShadow" x="64" y="120" width="384" height="296" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#000000" flood-opacity="0.45" />
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#000000" flood-opacity="0.48" />
     </filter>
     <filter id="flapShadow" x="80" y="136" width="352" height="196" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.22" />
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#0a140f" flood-opacity="0.24" />
     </filter>
     <clipPath id="envClip">
       <rect x="88" y="142" width="336" height="236" rx="30" />
     </clipPath>
   </defs>
 
-  <!-- App Icon Squircle Tile -->
+  <!-- App Icon Squircle Tile (Forest Moss) -->
   <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgTile)" />
-  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#tealGlow)" />
-  <rect x="18" y="18" width="476" height="476" rx="110" stroke="#ffffff" stroke-opacity="0.09" stroke-width="4" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#mossGlow)" />
+  <rect x="18" y="18" width="476" height="476" rx="110" stroke="#ecefe9" stroke-opacity="0.1" stroke-width="4" />
 
   <!-- Paper Envelope Group -->
   <g filter="url(#envShadow)">
     <g clip-path="url(#envClip)">
       <!-- Envelope Interior Lining -->
-      <rect x="88" y="142" width="336" height="236" rx="30" fill="#0f766e" />
+      <rect x="88" y="142" width="336" height="236" rx="30" fill="#276749" />
 
       <!-- Left Folded Paper Wing -->
       <path d="M88 142L256 268L88 378V142Z" fill="url(#paperLeftWing)" />
@@ -57,8 +57,8 @@
       <path d="M424 142L256 268L424 378V142Z" fill="url(#paperRightWing)" />
 
       <!-- Subtle Diagonal Crease Lines -->
-      <path d="M88 378L236 254" stroke="#94a3b8" stroke-opacity="0.35" stroke-width="2.5" />
-      <path d="M424 378L276 254" stroke="#94a3b8" stroke-opacity="0.35" stroke-width="2.5" />
+      <path d="M88 378L236 254" stroke="#6b8577" stroke-opacity="0.35" stroke-width="2.5" />
+      <path d="M424 378L276 254" stroke="#6b8577" stroke-opacity="0.35" stroke-width="2.5" />
 
       <!-- Bottom Overlapping Paper Pocket -->
       <path d="M88 378L233.5 256.5C246.5 245.6 265.5 245.6 278.5 256.5L424 378H88Z" fill="url(#paperBottomFold)" />
@@ -73,7 +73,7 @@
       <rect x="89.5" y="143.5" width="333" height="233" rx="28.5" stroke="#ffffff" stroke-opacity="0.55" stroke-width="3" />
     </g>
 
-    <!-- Signature Teal Seal Clasp on Envelope Flap Point -->
-    <circle cx="256" cy="276" r="21" fill="url(#tealSeal)" stroke="#ffffff" stroke-width="4" />
+    <!-- Forest Moss Seal Clasp on Envelope Flap Point -->
+    <circle cx="256" cy="276" r="21" fill="url(#mossSeal)" stroke="#fafcfa" stroke-width="4" />
   </g>
 </svg>

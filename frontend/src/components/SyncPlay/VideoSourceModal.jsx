@@ -62,8 +62,17 @@ export function VideoSourceModal({
   const [jfCurrentSeason, setJfCurrentSeason] = useState(null);
   const [jfFolderStack, setJfFolderStack] = useState([]);
 
+  const canUseYoutube = externalVideosStatus?.ytDownloadEnabled !== false;
   const canUseServer = Boolean(externalVideosStatus?.canUseExternalVideos);
   const canUseJellyfin = Boolean(jellyfinStatus?.canUseJellyfin);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (activeSource === 'youtube' && !canUseYoutube) {
+      if (canUseServer) setActiveSource('server');
+      else if (canUseJellyfin) setActiveSource('jellyfin');
+    }
+  }, [isOpen, canUseYoutube, canUseServer, canUseJellyfin]);
 
   // --- Server Folder API ---
   const fetchServerStatus = async () => {
@@ -271,6 +280,10 @@ export function VideoSourceModal({
 
   const handleYoutubeSubmit = () => {
     setYtError('');
+    if (!canUseYoutube) {
+      setYtError('YouTube video download is currently disabled in Alaap Control Center.');
+      return;
+    }
     if (isDownloadingVideo) {
       setYtError('A video download is currently in progress. Please wait for it to complete.');
       return;
@@ -466,14 +479,15 @@ export function VideoSourceModal({
 
             <button
               type="button"
-              className={`video-source-nav-item ${activeSource === 'youtube' ? 'active' : ''}`}
+              className={`video-source-nav-item ${activeSource === 'youtube' ? 'active' : ''} ${!canUseYoutube ? 'disabled' : ''}`}
               onClick={() => setActiveSource('youtube')}
             >
               <Link2 size={18} />
               <div className="video-source-nav-text">
                 <span className="video-source-nav-title">YouTube</span>
-                <span className="video-source-nav-sub">Paste video link</span>
+                <span className="video-source-nav-sub">{canUseYoutube ? 'Paste video link' : 'Disabled'}</span>
               </div>
+              {!canUseYoutube && <Lock size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />}
             </button>
 
             <button
@@ -484,7 +498,9 @@ export function VideoSourceModal({
               <Folder size={18} />
               <div className="video-source-nav-text">
                 <span className="video-source-nav-title">Server Folder</span>
-                <span className="video-source-nav-sub">{canUseServer ? 'Uploaded videos' : 'Not enabled'}</span>
+                <span className="video-source-nav-sub">
+                  {canUseServer ? 'Uploaded videos' : externalVideosStatus?.globalEnabled === false ? 'Disabled' : 'Not enabled'}
+                </span>
               </div>
               {!canUseServer && <Lock size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />}
             </button>
@@ -507,6 +523,17 @@ export function VideoSourceModal({
           <div className="video-source-modal-main">
             {/* 1. YOUTUBE SOURCE */}
             {activeSource === 'youtube' && (
+              !canUseYoutube ? (
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '40px 24px', textAlign: 'center', gap: '12px' }}>
+                  <Lock size={36} style={{ color: 'var(--text-muted)' }} />
+                  <h4 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                    YouTube Video Download Disabled
+                  </h4>
+                  <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', lineHeight: '1.5' }}>
+                    YouTube and external link video downloads are currently disabled in Alaap Control Center.
+                  </p>
+                </div>
+              ) : (
               <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '580px', width: '100%', margin: 'auto 0' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <label style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-secondary)' }}>
@@ -612,6 +639,7 @@ export function VideoSourceModal({
                   </p>
                 </div>
               </div>
+              )
             )}
 
             {/* 2. SERVER FOLDER SOURCE */}
@@ -623,7 +651,9 @@ export function VideoSourceModal({
                     Server Folder Disabled
                   </h4>
                   <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '380px', lineHeight: '1.5' }}>
-                    Server videos are not enabled for your account. Contact a system administrator to grant access.
+                    {externalVideosStatus?.globalEnabled === false
+                      ? 'Server folder access is currently disabled in Alaap Control Center.'
+                      : 'Server videos are not enabled for your account. Contact a system administrator to grant access.'}
                   </p>
                 </div>
               ) : (

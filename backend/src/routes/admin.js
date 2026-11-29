@@ -56,6 +56,10 @@ router.get('/settings', auth, adminAuth, async (req, res) => {
     const jellyfinApiKey = await getOrCreateSetting('jellyfinApiKey', '');
     const jellyfinEnabledSetting = await getOrCreateSetting('jellyfinEnabled', 'true');
     const jellyfinEnabled = String(jellyfinEnabledSetting) === 'true' || jellyfinEnabledSetting === true;
+    const ytDownloadEnabledSetting = await getOrCreateSetting('ytDownloadEnabled', true);
+    const ytDownloadEnabled = String(ytDownloadEnabledSetting) === 'true' || ytDownloadEnabledSetting === true;
+    const serverFolderEnabledSetting = await getOrCreateSetting('serverFolderEnabled', true);
+    const serverFolderEnabled = String(serverFolderEnabledSetting) === 'true' || serverFolderEnabledSetting === true;
 
     const userCount = await User.countDocuments();
     const chatCount = await Chat.countDocuments();
@@ -72,8 +76,15 @@ router.get('/settings', auth, adminAuth, async (req, res) => {
     const mappedUsers = users.map(u => {
       const uObj = u.toObject();
       const isFirst = firstRootUser && u._id.toString() === firstRootUser._id.toString();
-      if (isFirst || (uObj.isAdmin && (!uObj.role || uObj.role === 'Regular'))) {
+      if (uObj.role === 'Admin') {
+        uObj.role = 'Regular';
+        uObj.isAdmin = false;
+      } else if (isFirst || (uObj.isAdmin && (!uObj.role || uObj.role === 'Regular'))) {
         uObj.role = 'Root';
+        uObj.isAdmin = true;
+      } else {
+        uObj.role = uObj.role === 'Root' ? 'Root' : 'Regular';
+        uObj.isAdmin = uObj.role === 'Root';
       }
       uObj.isFirstRoot = isFirst;
       uObj.jellyfinEnabled = !!uObj.jellyfinEnabled;
@@ -92,6 +103,8 @@ router.get('/settings', auth, adminAuth, async (req, res) => {
         signupEnabled,
         inviteOnlyEnabled,
         inviteCodes,
+        ytDownloadEnabled,
+        serverFolderEnabled,
         jellyfinUrl,
         jellyfinUsername,
         jellyfinPassword: jellyfinPassword ? '********' : '',
@@ -106,16 +119,32 @@ router.get('/settings', auth, adminAuth, async (req, res) => {
   }
 });
 
-// Update registration settings & Jellyfin settings
+// Update registration settings, media source switches & Jellyfin settings
 router.post('/settings', auth, adminAuth, async (req, res) => {
   try {
-    const { signupEnabled, inviteOnlyEnabled, jellyfinUrl, jellyfinUsername, jellyfinPassword, jellyfinApiKey, jellyfinEnabled } = req.body;
+    const {
+      signupEnabled,
+      inviteOnlyEnabled,
+      ytDownloadEnabled,
+      serverFolderEnabled,
+      jellyfinUrl,
+      jellyfinUsername,
+      jellyfinPassword,
+      jellyfinApiKey,
+      jellyfinEnabled
+    } = req.body;
 
     if (signupEnabled !== undefined) {
-      await updateSetting('signupEnabled', signupEnabled);
+      await updateSetting('signupEnabled', Boolean(signupEnabled));
     }
     if (inviteOnlyEnabled !== undefined) {
-      await updateSetting('inviteOnlyEnabled', inviteOnlyEnabled);
+      await updateSetting('inviteOnlyEnabled', Boolean(inviteOnlyEnabled));
+    }
+    if (ytDownloadEnabled !== undefined) {
+      await updateSetting('ytDownloadEnabled', Boolean(ytDownloadEnabled));
+    }
+    if (serverFolderEnabled !== undefined) {
+      await updateSetting('serverFolderEnabled', Boolean(serverFolderEnabled));
     }
     if (jellyfinUrl !== undefined) {
       await updateSetting('jellyfinUrl', jellyfinUrl);
@@ -135,6 +164,12 @@ router.post('/settings', auth, adminAuth, async (req, res) => {
 
     if (req.io) {
       req.io.emit('admin_settings_updated');
+      if (ytDownloadEnabled !== undefined || serverFolderEnabled !== undefined) {
+        req.io.emit('external_videos_status_updated');
+      }
+      if (jellyfinEnabled !== undefined || jellyfinUrl !== undefined) {
+        req.io.emit('jellyfin_status_updated');
+      }
     }
 
     res.json({ message: 'Settings updated successfully.' });
@@ -447,13 +482,8 @@ router.post('/users', auth, adminAuth, async (req, res) => {
       return res.status(400).json({ error: 'Username and password are required.' });
     }
 
-    if (!['Regular', 'Admin', 'Root'].includes(targetRole)) {
-      return res.status(400).json({ error: 'Invalid user class.' });
-    }
-
-    // If current user is an Admin, they can ONLY create a 'Regular' user
-    if (req.user.role === 'Admin' && targetRole !== 'Regular') {
-      return res.status(403).json({ error: 'Admins can only create Regular users.' });
+    if (!['Regular', 'Root'].includes(targetRole)) {
+      return res.status(400).json({ error: 'Invalid user class. Only Regular and Root exist.' });
     }
 
     const existingUser = await User.findOne({ username: username.toLowerCase() });
@@ -467,8 +497,11 @@ router.post('/users', auth, adminAuth, async (req, res) => {
     const newUser = new User({
       username: username.toLowerCase(),
       password: passwordHash,
-      isAdmin: targetRole === 'Admin' || targetRole === 'Root',
+      isAdmin: targetRole === 'Root',
       role: targetRole,
+      jellyfinEnabled: true,
+      externalVideosEnabled: true,
+      externalVideosUploadEnabled: true,
       status: 'offline'
     });
 
@@ -480,6 +513,9 @@ router.post('/users', auth, adminAuth, async (req, res) => {
         username: newUser.username,
         isAdmin: newUser.isAdmin,
         role: newUser.role,
+        jellyfinEnabled: newUser.jellyfinEnabled,
+        externalVideosEnabled: newUser.externalVideosEnabled,
+        externalVideosUploadEnabled: newUser.externalVideosUploadEnabled,
         profilePic: newUser.profilePic,
         createdAt: newUser.createdAt
       }
@@ -507,15 +543,6 @@ router.delete('/users/:userId', auth, adminAuth, async (req, res) => {
     const firstRootUser = await User.findOne({ role: 'Root' }).sort({ createdAt: 1 }) || await User.findOne().sort({ createdAt: 1 });
     if (firstRootUser && user._id.toString() === firstRootUser._id.toString()) {
       return res.status(403).json({ error: 'The primary system administrator account cannot be deleted.' });
-    }
-
-    if (req.user.role === 'Admin') {
-      if (user.role === 'Root') {
-        return res.status(403).json({ error: 'You do not have permission to delete root class user' });
-      }
-      if (user.role === 'Admin' || user.isAdmin) {
-        return res.status(403).json({ error: 'You do not have permission to delete Admin class user' });
-      }
     }
 
     // 1. Find all direct chats of this user, delete their messages, emit 'chat_deleted', and delete the chats
@@ -627,25 +654,6 @@ router.put('/users/:userId', auth, adminAuth, async (req, res) => {
       return res.status(403).json({ error: 'The primary system administrator account cannot be edited by other users.' });
     }
 
-    if (req.user.role === 'Admin') {
-      const isSelf = userId === req.user._id.toString();
-      if (!isSelf) {
-        if (user.role === 'Root') {
-          return res.status(403).json({ error: 'You do not have permission to edit root class user' });
-        }
-        if (user.role === 'Admin' || user.isAdmin) {
-          return res.status(403).json({ error: 'You do not have permission to edit Admin class user' });
-        }
-        if (role !== undefined && role !== 'Regular') {
-          return res.status(403).json({ error: 'Admins cannot elevate user roles.' });
-        }
-      } else {
-        if (role !== undefined && role !== user.role) {
-          return res.status(403).json({ error: 'Admins cannot change their own user role.' });
-        }
-      }
-    }
-
     // Handle username change
     if (username && username.toLowerCase() !== user.username) {
       if (username.length < 3 || username.length > 30) {
@@ -671,14 +679,14 @@ router.put('/users/:userId', auth, adminAuth, async (req, res) => {
 
     // Handle role change
     if (role !== undefined) {
-      if (!['Regular', 'Admin', 'Root'].includes(role)) {
-        return res.status(400).json({ error: 'Invalid user class.' });
+      if (!['Regular', 'Root'].includes(role)) {
+        return res.status(400).json({ error: 'Invalid user class. Only Regular and Root exist.' });
       }
       if (userId === req.user._id.toString() && role !== req.user.role) {
         return res.status(400).json({ error: 'You cannot change your own user class.' });
       }
       user.role = role;
-      user.isAdmin = role === 'Admin' || role === 'Root';
+      user.isAdmin = role === 'Root';
     }
 
     await user.save();
@@ -712,9 +720,6 @@ router.put('/users/:userId', auth, adminAuth, async (req, res) => {
 // GET all listed groups
 router.get('/groups', auth, adminAuth, async (req, res) => {
   try {
-    if (req.user.role === 'Admin') {
-      return res.status(403).json({ error: 'Access denied.' });
-    }
     const groups = await Chat.find({ isGroup: true })
       .populate('members', 'username profilePic status isAdmin role')
       .populate('creator', 'username')
@@ -862,9 +867,6 @@ router.put('/groups/:groupId/toggle-root-admin', auth, adminAuth, async (req, re
 // DELETE a group by Admin
 router.delete('/groups/:groupId', auth, adminAuth, async (req, res) => {
   try {
-    if (req.user.role === 'Admin') {
-      return res.status(403).json({ error: 'Access denied.' });
-    }
     const { groupId } = req.params;
 
     const chat = await Chat.findById(groupId);
@@ -897,9 +899,6 @@ router.delete('/groups/:groupId', auth, adminAuth, async (req, res) => {
 // GET Conversation between any two users
 router.get('/conversation/:user1Id/:user2Id', auth, adminAuth, async (req, res) => {
   try {
-    if (req.user.role === 'Admin') {
-      return res.status(403).json({ error: 'Access denied.' });
-    }
     const { user1Id, user2Id } = req.params;
 
     // Find the chat containing exactly these two members and is NOT a group chat
@@ -933,9 +932,6 @@ router.get('/conversation/:user1Id/:user2Id', auth, adminAuth, async (req, res) 
 // DELETE Conversation between two users permanently by Root
 router.delete('/conversation/:chatId', auth, adminAuth, async (req, res) => {
   try {
-    if (req.user.role === 'Admin') {
-      return res.status(403).json({ error: 'Access denied.' });
-    }
     const { chatId } = req.params;
 
     const chat = await Chat.findById(chatId);
@@ -964,9 +960,6 @@ router.delete('/conversation/:chatId', auth, adminAuth, async (req, res) => {
 // DELETE a message permanently by Root
 router.delete('/messages/:messageId', auth, adminAuth, async (req, res) => {
   try {
-    if (req.user.role === 'Admin') {
-      return res.status(403).json({ error: 'Access denied.' });
-    }
     const { messageId } = req.params;
     const message = await Message.findById(messageId);
     if (!message) {

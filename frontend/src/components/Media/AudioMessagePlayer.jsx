@@ -1,11 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Pause, Mic } from 'lucide-react';
+import { Play, Pause, Mic, Loader2 } from 'lucide-react';
 
-export const AudioMessagePlayer = ({ src }) => {
+export const AudioMessagePlayer = ({ src, isUploading = false, initialDuration = 0 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(initialDuration || 0);
   const [currentTime, setCurrentTime] = useState(0);
   const audioRef = useRef(null);
+
+  useEffect(() => {
+    if (initialDuration > 0 && duration === 0) {
+      setDuration(initialDuration);
+    }
+  }, [initialDuration]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -86,7 +92,7 @@ export const AudioMessagePlayer = ({ src }) => {
   }, [src]);
 
   const togglePlay = () => {
-    if (!audioRef.current) return;
+    if (isUploading || !audioRef.current) return;
     if (isPlaying) {
       audioRef.current.pause();
     } else {
@@ -95,7 +101,7 @@ export const AudioMessagePlayer = ({ src }) => {
   };
 
   const handleSliderChange = (e) => {
-    if (!audioRef.current) return;
+    if (isUploading || !audioRef.current) return;
     const time = parseFloat(e.target.value);
     audioRef.current.currentTime = time;
     setCurrentTime(time);
@@ -112,15 +118,23 @@ export const AudioMessagePlayer = ({ src }) => {
 
   return (
     <div className="custom-audio-player">
-      <audio ref={audioRef} src={src} preload="metadata" />
+      {!isUploading && src && <audio ref={audioRef} src={src} preload="metadata" />}
       
       <button 
         type="button" 
         className="audio-play-btn" 
         onClick={togglePlay}
-        title={isPlaying ? "Pause" : "Play"}
+        disabled={isUploading}
+        title={isUploading ? "Uploading voice message..." : isPlaying ? "Pause" : "Play"}
+        style={isUploading ? { cursor: 'default' } : undefined}
       >
-        {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
+        {isUploading ? (
+          <Loader2 size={18} className="animate-spin" />
+        ) : isPlaying ? (
+          <Pause size={18} fill="currentColor" />
+        ) : (
+          <Play size={18} fill="currentColor" />
+        )}
       </button>
 
       <div className="audio-player-info">
@@ -130,7 +144,8 @@ export const AudioMessagePlayer = ({ src }) => {
             min="0" 
             max={duration || 100} 
             step="0.1"
-            value={currentTime} 
+            value={isUploading ? 0 : currentTime} 
+            disabled={isUploading}
             onChange={handleSliderChange}
             className="audio-progress-slider"
             style={{

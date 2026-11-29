@@ -512,7 +512,15 @@ router.get('/image/:itemId', async (req, res) => {
   }
 });
 
-// GET /api/jellyfin/stream/:itemId - Proxy Video Stream with HTTP Range Support
+// GET /api/jellyfin/stream/:itemId - Proxy Video Stream with HTTP Range Support & CORS headers
+router.options('/stream/:itemId', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Type');
+  return res.status(200).end();
+});
+
 router.get('/stream/:itemId', async (req, res) => {
   const abortController = new AbortController();
   const onReqClose = () => {
@@ -528,10 +536,11 @@ router.get('/stream/:itemId', async (req, res) => {
       return res.status(400).json({ error: 'Jellyfin is not configured.' });
     }
 
+    const cleanItemId = String(req.params.itemId || '').split('?')[0].trim();
     const { token } = await getJellyfinAuth(config);
     
     // Use direct play (static stream) instead of transcoding
-    const videoUrl = `${config.jellyfinUrl}/Videos/${req.params.itemId}/stream?static=true`;
+    const videoUrl = `${config.jellyfinUrl}/Videos/${encodeURIComponent(cleanItemId)}/stream?static=true`;
 
     const headers = makeAuthHeaders(token);
     if (req.headers.range) {
@@ -544,11 +553,18 @@ router.get('/stream/:itemId', async (req, res) => {
     });
 
     res.status(response.status);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Type');
 
     ['content-type', 'content-length', 'content-range', 'accept-ranges'].forEach(h => {
       const val = response.headers.get(h);
       if (val) res.setHeader(h, val);
     });
+    if (!response.headers.get('accept-ranges')) {
+      res.setHeader('Accept-Ranges', 'bytes');
+    }
 
     req.off('close', onReqClose);
     pipeWebStreamSafely(response.body, req, res, abortController, 'Jellyfin Stream');

@@ -21,7 +21,7 @@ const userSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ['Regular', 'Admin', 'Root'],
+    enum: ['Regular', 'Root'],
     default: 'Regular'
   },
   profilePic: {
@@ -39,15 +39,15 @@ const userSchema = new mongoose.Schema({
   }],
   jellyfinEnabled: {
     type: Boolean,
-    default: false
+    default: true
   },
   externalVideosEnabled: {
     type: Boolean,
-    default: false
+    default: true
   },
   externalVideosUploadEnabled: {
     type: Boolean,
-    default: false
+    default: true
   }
 }, { timestamps: true });
 

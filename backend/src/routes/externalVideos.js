@@ -4,6 +4,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { auth } from '../middleware/auth.js';
+import { getSetting } from './admin.js';
 import User from '../models/User.js';
 import VideoDeletionRequest from '../models/VideoDeletionRequest.js';
 import ExternalVideo from '../models/ExternalVideo.js';
@@ -57,25 +58,35 @@ function extractTitle(filename) {
 }
 
 const checkPermission = async (req) => {
-  if (!req.user) return { canUse: false, canUpload: false };
-  if (req.user.role === 'Root') return { canUse: true, canUpload: true };
+  const rawServerFolder = await getSetting('serverFolderEnabled', true);
+  const globalEnabled = String(rawServerFolder) === 'true' || rawServerFolder === true;
+  if (!req.user) return { canUse: false, canUpload: false, globalEnabled, userEnabled: false };
+  if (!globalEnabled) {
+    return { canUse: false, canUpload: false, globalEnabled: false, userEnabled: req.user.role === 'Root' || Boolean(req.user.externalVideosEnabled) };
+  }
+  if (req.user.role === 'Root') return { canUse: true, canUpload: true, globalEnabled: true, userEnabled: true };
   const dbUser = await User.findById(req.user._id || req.user.id);
-  if (!dbUser) return { canUse: false, canUpload: false };
+  if (!dbUser) return { canUse: false, canUpload: false, globalEnabled, userEnabled: false };
   const isRoot = dbUser.role === 'Root';
-  const canUse = isRoot || Boolean(dbUser.externalVideosEnabled);
-  const canUpload = isRoot || (Boolean(dbUser.externalVideosEnabled) && Boolean(dbUser.externalVideosUploadEnabled));
-  return { canUse, canUpload };
+  const userEnabled = isRoot || Boolean(dbUser.externalVideosEnabled);
+  const canUse = globalEnabled && userEnabled;
+  const canUpload = globalEnabled && (isRoot || (Boolean(dbUser.externalVideosEnabled) && Boolean(dbUser.externalVideosUploadEnabled)));
+  return { canUse, canUpload, globalEnabled, userEnabled };
 };
 
-// Check user permission status
+// Check user permission status (also includes global ytDownloadEnabled status)
 router.get('/status', auth, async (req, res) => {
   try {
     const perm = await checkPermission(req);
+    const rawYtDownload = await getSetting('ytDownloadEnabled', true);
+    const ytDownloadEnabled = String(rawYtDownload) === 'true' || rawYtDownload === true;
     res.json({
       canUseExternalVideos: perm.canUse,
       canUploadExternalVideos: perm.canUpload,
       configured: true,
-      globalEnabled: true
+      globalEnabled: perm.globalEnabled,
+      userEnabled: perm.userEnabled,
+      ytDownloadEnabled
     });
   } catch (err) {
     console.error('External Videos status check error:', err);

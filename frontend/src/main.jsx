@@ -6,7 +6,7 @@ import './index.css'
 // Apply saved theme palette before initial render to prevent flash
 try {
   const saved = localStorage.getItem('alaap_theme_palette');
-  const savedTheme = saved && saved !== 'paper-light' ? saved : 'graphite-teal';
+  const savedTheme = (saved === 'forest-moss' || saved === 'midnight-ink') ? saved : 'forest-moss';
   document.documentElement.setAttribute('data-theme', savedTheme);
 } catch (e) {
   // Ignore storage errors
