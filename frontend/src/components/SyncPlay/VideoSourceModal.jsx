@@ -266,6 +266,16 @@ export function VideoSourceModal({
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
+  const formatDurationBadge = (secs) => {
+    if (!secs || !isFinite(secs) || secs <= 0) return null;
+    const total = Math.round(secs);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h}:${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
+
   const isValidVideoUrl = (raw) => {
     const trimmed = (raw || '').trim();
     if (!trimmed) return false;
@@ -815,6 +825,11 @@ export function VideoSourceModal({
                                         {vid.filename.split('.').pop()}
                                       </span>
                                       <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{vid.formattedSize}</span>
+                                      {formatDurationBadge(vid.durationSec) && (
+                                        <span style={{ fontSize: '11px', color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
+                                          • {formatDurationBadge(vid.durationSec)}
+                                        </span>
+                                      )}
                                       {vid.isPrivate && (
                                         <span style={{ padding: '2px 6px', fontSize: '10px', fontWeight: 600, borderRadius: '4px', background: 'var(--bg-primary)', color: 'var(--primary-light)', border: '1px solid var(--glass-border)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                                           <Lock size={9} /> Private
@@ -843,7 +858,7 @@ export function VideoSourceModal({
                                   className="btn btn-primary btn-sm"
                                   style={{ width: '100%' }}
                                   onClick={() => {
-                                    onSelectExternalVideo(vid.url, vid.title);
+                                    onSelectExternalVideo(vid.url, vid.title, vid.durationSec);
                                     onClose();
                                   }}
                                 >

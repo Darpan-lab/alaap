@@ -347,14 +347,31 @@ router.get('/:chatId/messages', auth, async (req, res) => {
       query.createdAt = { $gt: clearedAt };
     }
 
-    const messages = await Message.find(query)
+    // Paginated newest-first: ?limit=<1-200> (default 100) and ?before=<ISO date of the oldest loaded message>.
+    // The page is returned oldest-to-newest; X-Has-More tells the client whether older messages remain.
+    const requestedLimit = parseInt(req.query.limit, 10);
+    const limit = Math.min(200, Math.max(1, isFinite(requestedLimit) ? requestedLimit : 100));
+    if (req.query.before) {
+      const beforeDate = new Date(String(req.query.before));
+      if (isNaN(beforeDate.getTime())) {
+        return res.status(400).json({ error: 'Invalid "before" cursor.' });
+      }
+      query.createdAt = { ...(query.createdAt || {}), $lt: beforeDate };
+    }
+
+    const page = await Message.find(query)
       .populate('sender', 'username profilePic status')
       .populate({
         path: 'replyTo',
         populate: { path: 'sender', select: 'username' }
       })
-      .sort({ createdAt: 1 });
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1);
 
+    const hasMore = page.length > limit;
+    const messages = (hasMore ? page.slice(0, limit) : page).reverse();
+
+    res.setHeader('X-Has-More', hasMore ? '1' : '0');
     res.json(messages);
   } catch (error) {
     console.error('Fetch Messages Error:', error);

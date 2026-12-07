@@ -23,6 +23,10 @@ const externalVideoSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Chat',
     default: null
+  },
+  durationSec: {
+    type: Number,
+    default: 0
   }
 }, { timestamps: true });
 

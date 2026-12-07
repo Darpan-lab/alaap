@@ -62,5 +62,8 @@ const messageSchema = new mongoose.Schema({
     }
   }, { timestamps: true });
 
+// Message history is always read per chat in time order
+messageSchema.index({ chat: 1, createdAt: -1 });
+
 const Message = mongoose.model('Message', messageSchema);
 export default Message;

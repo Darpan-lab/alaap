@@ -1,6 +1,6 @@
 import express from 'express';
 import { Readable } from 'stream';
-import { auth } from '../middleware/auth.js';
+import { auth, mediaAuth } from '../middleware/auth.js';
 import { getSetting } from './admin.js';
 
 const router = express.Router();
@@ -22,10 +22,49 @@ export const getJellyfinConfig = async () => {
 
 let cachedToken = null;
 let cachedUserId = null;
+const jellyfinItemMetaCache = new Map(); // itemId -> { title, durationSec, expiresAt }
 
 export const clearJellyfinCache = () => {
   cachedToken = null;
   cachedUserId = null;
+  jellyfinItemMetaCache.clear();
+};
+
+export const getCachedJellyfinItemMeta = async (itemId) => {
+  const cleanId = String(itemId || '').split('?')[0].trim();
+  if (!cleanId) return null;
+  const cached = jellyfinItemMetaCache.get(cleanId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+  const config = await getJellyfinConfig();
+  if (!config.isConfigured) return null;
+  const { token, userId } = await getJellyfinAuth(config);
+  const res = await fetch(`${config.jellyfinUrl}/Users/${userId}/Items/${encodeURIComponent(cleanId)}`, {
+    headers: makeAuthHeaders(token)
+  });
+  if (!res.ok) return null;
+  const itemData = await res.json();
+  let title = itemData.Name || 'Jellyfin Media';
+  if (itemData.SeriesName) {
+    const s = itemData.ParentIndexNumber ? `S${String(itemData.ParentIndexNumber).padStart(2, '0')}` : '';
+    const e = itemData.IndexNumber ? `E${String(itemData.IndexNumber).padStart(2, '0')}` : '';
+    title = `${itemData.SeriesName} ${s}${e} - ${itemData.Name}`;
+  } else if (itemData.ProductionYear) {
+    title = `${itemData.Name} (${itemData.ProductionYear})`;
+  }
+  const durationSec = itemData.RunTimeTicks ? itemData.RunTimeTicks / 10000000 : 0;
+  const entry = {
+    id: itemData.Id || cleanId,
+    name: itemData.Name || title,
+    title,
+    type: itemData.Type,
+    durationSec,
+    durationMs: itemData.RunTimeTicks ? Math.round(itemData.RunTimeTicks / 10000) : null,
+    expiresAt: Date.now() + 10 * 60 * 1000
+  };
+  jellyfinItemMetaCache.set(cleanId, entry);
+  return entry;
 };
 
 export const makeAuthHeaders = (token, extraHeaders = {}) => {
@@ -467,7 +506,7 @@ function pipeWebStreamSafely(webBody, req, res, abortController, label = 'Jellyf
 }
 
 // GET /api/jellyfin/image/:itemId - Proxy Primary/Thumb/Backdrop Poster Image
-router.get('/image/:itemId', async (req, res) => {
+router.get('/image/:itemId', mediaAuth, async (req, res) => {
   const abortController = new AbortController();
   const onReqClose = () => {
     if (!res.writableEnded && !abortController.signal.aborted) {
@@ -482,9 +521,10 @@ router.get('/image/:itemId', async (req, res) => {
       return res.status(400).send('Jellyfin not configured');
     }
 
-    const { type = 'Primary' } = req.query;
+    const requestedType = typeof req.query.type === 'string' ? req.query.type : 'Primary';
+    const type = /^[A-Za-z]{1,20}$/.test(requestedType) ? requestedType : 'Primary';
     const { token } = await getJellyfinAuth(config);
-    const imgUrl = `${config.jellyfinUrl}/Items/${req.params.itemId}/Images/${type}?fillWidth=400&fillHeight=600&quality=90`;
+    const imgUrl = `${config.jellyfinUrl}/Items/${encodeURIComponent(req.params.itemId)}/Images/${type}?fillWidth=400&fillHeight=600&quality=90`;
     const response = await fetch(imgUrl, {
       headers: makeAuthHeaders(token),
       signal: abortController.signal
@@ -496,7 +536,7 @@ router.get('/image/:itemId', async (req, res) => {
 
     const contentType = response.headers.get('content-type') || 'image/jpeg';
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
 
     req.off('close', onReqClose);
     pipeWebStreamSafely(response.body, req, res, abortController, 'Jellyfin Image');
@@ -521,7 +561,9 @@ router.options('/stream/:itemId', (req, res) => {
   return res.status(200).end();
 });
 
-router.get('/stream/:itemId', async (req, res) => {
+router.get('/stream/:itemId', mediaAuth, async (req, res) => {
+  req.socket?.setNoDelay?.(true);
+  res.socket?.setNoDelay?.(true);
   const abortController = new AbortController();
   const onReqClose = () => {
     if (!res.writableEnded && !abortController.signal.aborted) {
@@ -583,30 +625,16 @@ router.get('/stream/:itemId', async (req, res) => {
 // GET /api/jellyfin/info/:itemId - Get metadata (including duration) for a Jellyfin media item
 router.get('/info/:itemId', auth, async (req, res) => {
   try {
-    const config = await getJellyfinConfig();
-    if (!config.jellyfinUrl) {
-      return res.status(400).json({ error: 'Jellyfin is not configured.' });
+    const meta = await getCachedJellyfinItemMeta(req.params.itemId);
+    if (!meta) {
+      return res.status(404).json({ error: 'Failed to fetch Jellyfin item info' });
     }
-
-    const { token, userId } = await getJellyfinAuth(config);
-    const itemUrl = `${config.jellyfinUrl}/Users/${userId}/Items/${req.params.itemId}`;
-    const response = await fetch(itemUrl, {
-      headers: makeAuthHeaders(token)
-    });
-
-    if (!response.ok) {
-      return res.status(response.status).json({ error: 'Failed to fetch Jellyfin item info' });
-    }
-
-    const item = await response.json();
-    const durationSec = item.RunTimeTicks ? item.RunTimeTicks / 10000000 : 0;
-
     res.json({
-      id: item.Id,
-      name: item.Name,
-      type: item.Type,
-      duration: durationSec,
-      durationMs: item.RunTimeTicks ? Math.round(item.RunTimeTicks / 10000) : null
+      id: meta.id,
+      name: meta.name,
+      type: meta.type,
+      duration: meta.durationSec,
+      durationMs: meta.durationMs
     });
   } catch (error) {
     console.error('Jellyfin Item Info Error:', error);

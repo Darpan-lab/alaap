@@ -3,12 +3,13 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
-import { auth } from '../middleware/auth.js';
+import { auth, mediaAuth } from '../middleware/auth.js';
 import { getSetting } from './admin.js';
 import User from '../models/User.js';
 import VideoDeletionRequest from '../models/VideoDeletionRequest.js';
 import ExternalVideo from '../models/ExternalVideo.js';
 import Chat from '../models/Chat.js';
+import { probeMediaInfo, ensureMp4FastStart, invalidateMediaProbeCache } from '../utils/mediaProbe.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,50 +118,64 @@ router.get('/list', auth, async (req, res) => {
     const pendingSet = new Set(pendingRequests.map(r => r.filename));
 
     const files = await fs.promises.readdir(externalDir);
-    const videoFiles = [];
+    const candidateFiles = files.filter(fn => VIDEO_EXTENSIONS.has(path.extname(fn).toLowerCase()));
 
-    for (const filename of files) {
-      const ext = path.extname(filename).toLowerCase();
-      if (VIDEO_EXTENSIONS.has(ext)) {
+    const inspected = await Promise.all(
+      candidateFiles.map(async (filename) => {
         const filePath = path.join(externalDir, filename);
         try {
           const stats = await fs.promises.stat(filePath);
-          if (stats.isFile()) {
-            const meta = metaMap.get(filename);
-            const isPrivate = meta ? Boolean(meta.isPrivate) : false;
-            const videoChatId = meta?.chatId ? meta.chatId.toString() : null;
-            const uploadedBy = meta?.uploadedBy ? meta.uploadedBy.toString() : null;
-            const uploadedByName = meta?.uploadedByName || 'Server Admin';
+          if (!stats.isFile()) return null;
 
-            // Filter out private videos not belonging to this chat (unless uploader or Root)
-            if (isPrivate) {
-              const isUploader = currentUserId && uploadedBy && currentUserId === uploadedBy;
-              const isSameChat = activeChatId && videoChatId && activeChatId.toString() === videoChatId;
-              if (!isRoot && !isUploader && !isSameChat) {
-                continue; // Skip private video
-              }
+          const meta = metaMap.get(filename);
+          const isPrivate = meta ? Boolean(meta.isPrivate) : false;
+          const videoChatId = meta?.chatId ? meta.chatId.toString() : null;
+          const uploadedBy = meta?.uploadedBy ? meta.uploadedBy.toString() : null;
+          const uploadedByName = meta?.uploadedByName || 'Server Admin';
+
+          // Filter out private videos not belonging to this chat (unless uploader or Root)
+          if (isPrivate) {
+            const isUploader = currentUserId && uploadedBy && currentUserId === uploadedBy;
+            const isSameChat = activeChatId && videoChatId && activeChatId.toString() === videoChatId;
+            if (!isRoot && !isUploader && !isSameChat) {
+              return null;
             }
-
-            videoFiles.push({
-              filename,
-              title: extractTitle(filename),
-              size: stats.size,
-              formattedSize: formatBytes(stats.size),
-              updatedAt: stats.mtime,
-              deletionRequested: pendingSet.has(filename),
-              uploadedByName,
-              uploadedBy,
-              isPrivate,
-              chatId: videoChatId,
-              url: `/api/external-videos/stream/${encodeURIComponent(filename)}`
-            });
           }
+
+          let durationSec = meta?.durationSec > 0 ? meta.durationSec : 0;
+          const mediaInfo = await probeMediaInfo(filePath, stats);
+          if (mediaInfo.durationSec > 0) {
+            durationSec = mediaInfo.durationSec;
+            if (meta && (!meta.durationSec || Math.abs(meta.durationSec - durationSec) > 0.5)) {
+              ExternalVideo.updateOne({ _id: meta._id }, { $set: { durationSec } }).catch(() => {});
+            }
+          }
+          if (mediaInfo.moovAtFront === false) {
+            ensureMp4FastStart(filePath).catch(() => {});
+          }
+
+          return {
+            filename,
+            title: extractTitle(filename),
+            size: stats.size,
+            formattedSize: formatBytes(stats.size),
+            durationSec,
+            updatedAt: stats.mtime,
+            deletionRequested: pendingSet.has(filename),
+            uploadedByName,
+            uploadedBy,
+            isPrivate,
+            chatId: videoChatId,
+            url: `/api/external-videos/stream/${encodeURIComponent(filename)}`
+          };
         } catch (e) {
           console.warn(`Failed to stat file ${filename}:`, e);
+          return null;
         }
-      }
-    }
+      })
+    );
 
+    const videoFiles = inspected.filter(Boolean);
     videoFiles.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 
     res.json({
@@ -246,7 +261,13 @@ router.post('/upload', auth, async (req, res) => {
       }
 
       const filename = req.file.filename;
+      invalidateMediaProbeCache(req.file.path);
       const stats = await fs.promises.stat(req.file.path);
+      const mediaInfo = await probeMediaInfo(req.file.path, stats);
+      const durationSec = mediaInfo.durationSec || 0;
+      if (mediaInfo.moovAtFront === false) {
+        ensureMp4FastStart(req.file.path).catch(() => {});
+      }
 
       const isPrivate = req.body.isPrivate === 'true' || req.body.isPrivate === true;
       const chatId = req.body.chatId && req.body.chatId !== 'null' && req.body.chatId !== 'undefined' ? req.body.chatId : null;
@@ -259,13 +280,15 @@ router.post('/upload', auth, async (req, res) => {
           uploadedBy: req.user._id || req.user.id,
           uploadedByName: req.user.username || 'User',
           isPrivate,
-          chatId: isPrivate ? chatId : null
+          chatId: isPrivate ? chatId : null,
+          durationSec
         });
       } else {
         meta.uploadedBy = req.user._id || req.user.id;
         meta.uploadedByName = req.user.username || 'User';
         meta.isPrivate = isPrivate;
         meta.chatId = isPrivate ? chatId : null;
+        meta.durationSec = durationSec;
       }
       await meta.save();
 
@@ -274,6 +297,7 @@ router.post('/upload', auth, async (req, res) => {
         title: extractTitle(filename),
         size: stats.size,
         formattedSize: formatBytes(stats.size),
+        durationSec,
         updatedAt: stats.mtime,
         uploadedByName: meta.uploadedByName,
         uploadedBy: meta.uploadedBy,
@@ -298,18 +322,75 @@ router.post('/upload', auth, async (req, res) => {
   }
 });
 
-// Serve external video file with HTTP 206 Range support & CORS headers for HTML5 video buffering
-router.get('/stream/:filename', async (req, res) => {
+// Serve external video file with HTTP 206 Range support, 1MB read buffer & TCP_NODELAY for instant HTML5 video start
+router.options('/stream/:filename', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Type');
+  res.setHeader('Accept-Ranges', 'bytes');
+  return res.status(200).end();
+});
+
+const STREAM_HIGH_WATER_MARK = 1024 * 1024; // 1 MB chunks for fast startup & seek throughput
+
+// Private videos may only be streamed by Root, the uploader, or members of the chat they were shared in.
+// Cached briefly because one playback issues many Range requests.
+const streamAccessCache = new Map(); // `${userId}:${filename}` -> { allowed, expiresAt }
+const STREAM_ACCESS_TTL_MS = 60 * 1000;
+
+async function canStreamExternalVideo(userId, filename) {
+  const cacheKey = `${userId}:${filename}`;
+  const cached = streamAccessCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.allowed;
+
+  let allowed = true;
+  const meta = await ExternalVideo.findOne({ filename }).select('isPrivate chatId uploadedBy').lean();
+  if (meta?.isPrivate) {
+    const user = await User.findById(userId).select('role isAdmin').lean();
+    if (!user) {
+      allowed = false;
+    } else if (user.role === 'Root' || (user.isAdmin && user.role !== 'Admin') || (meta.uploadedBy && meta.uploadedBy.toString() === String(userId))) {
+      allowed = true;
+    } else if (meta.chatId) {
+      allowed = Boolean(await Chat.exists({ _id: meta.chatId, members: userId }));
+    } else {
+      allowed = false;
+    }
+  }
+
+  if (streamAccessCache.size > 5000) streamAccessCache.clear();
+  streamAccessCache.set(cacheKey, { allowed, expiresAt: Date.now() + STREAM_ACCESS_TTL_MS });
+  return allowed;
+}
+
+router.get('/stream/:filename', mediaAuth, async (req, res) => {
   try {
+    req.socket?.setNoDelay?.(true);
+    res.socket?.setNoDelay?.(true);
+
     const rawFilename = req.params.filename;
-    const filename = path.basename(decodeURIComponent(rawFilename));
+    let decodedFilename;
+    try {
+      decodedFilename = decodeURIComponent(rawFilename);
+    } catch {
+      return res.status(400).json({ error: 'Invalid video filename.' });
+    }
+    const filename = path.basename(decodedFilename);
     const filePath = path.join(externalDir, filename);
 
-    if (!fs.existsSync(filePath)) {
+    if (!(await canStreamExternalVideo(req.mediaUserId, filename))) {
+      return res.status(403).json({ error: 'You do not have access to this video.' });
+    }
+
+    let stat;
+    try {
+      stat = await fs.promises.stat(filePath);
+      if (!stat.isFile()) return res.status(404).json({ error: 'Video file not found.' });
+    } catch {
       return res.status(404).json({ error: 'Video file not found.' });
     }
 
-    const stat = await fs.promises.stat(filePath);
     const fileSize = stat.size;
     const range = req.headers.range;
 
@@ -323,52 +404,46 @@ router.get('/stream/:filename', async (req, res) => {
       '.m4v': 'video/mp4',
       '.flv': 'video/x-flv',
       '.ts': 'video/mp2t',
-      '.3gp': 'video/3gpp'
+      '.3gp': 'video/3gpp',
+      '.wmv': 'video/x-ms-wmv'
     };
     const contentType = contentTypeMap[ext] || 'video/mp4';
+    const etag = `W/"${fileSize}-${Math.floor(stat.mtimeMs)}"`;
 
     // CORS & Range exposure headers required for HTML5 <video crossOrigin="anonymous">
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Type');
-    res.setHeader('Accept-Ranges', 'bytes');
-
-    if (req.method === 'OPTIONS') {
-      return res.status(200).end();
-    }
+    const baseHeaders = {
+      'Accept-Ranges': 'bytes',
+      'Content-Type': contentType,
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Range, Authorization, Content-Type',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
+      'Cache-Control': 'private, max-age=3600',
+      'ETag': etag
+    };
 
     if (range) {
       const parts = range.replace(/bytes=/, '').split('-');
       const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      const end = parts[1] ? Math.min(fileSize - 1, parseInt(parts[1], 10)) : fileSize - 1;
 
-      if (start >= fileSize || end >= fileSize) {
-        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+      if (isNaN(start) || isNaN(end) || start < 0 || start > end || start >= fileSize) {
+        res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${fileSize}` });
         return res.end();
       }
 
       const chunksize = (end - start) + 1;
-      const file = fs.createReadStream(filePath, { start, end });
-      file.on('error', (streamErr) => {
-        if (!res.headersSent) res.status(500).end();
-        else if (!res.writableEnded) res.end();
-      });
-      req.on('close', () => {
-        if (!file.destroyed) file.destroy();
-      });
       res.writeHead(206, {
+        ...baseHeaders,
         'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunksize,
-        'Content-Type': contentType,
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
-        'Cache-Control': 'public, max-age=3600'
+        'Content-Length': chunksize
       });
-      file.pipe(res);
-    } else {
-      const file = fs.createReadStream(filePath);
+
+      if (req.method === 'HEAD') {
+        return res.end();
+      }
+
+      const file = fs.createReadStream(filePath, { start, end, highWaterMark: STREAM_HIGH_WATER_MARK });
       file.on('error', () => {
         if (!res.headersSent) res.status(500).end();
         else if (!res.writableEnded) res.end();
@@ -376,13 +451,24 @@ router.get('/stream/:filename', async (req, res) => {
       req.on('close', () => {
         if (!file.destroyed) file.destroy();
       });
+      file.pipe(res);
+    } else {
       res.writeHead(200, {
-        'Content-Length': fileSize,
-        'Content-Type': contentType,
-        'Accept-Ranges': 'bytes',
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
-        'Cache-Control': 'public, max-age=3600'
+        ...baseHeaders,
+        'Content-Length': fileSize
+      });
+
+      if (req.method === 'HEAD') {
+        return res.end();
+      }
+
+      const file = fs.createReadStream(filePath, { highWaterMark: STREAM_HIGH_WATER_MARK });
+      file.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+        else if (!res.writableEnded) res.end();
+      });
+      req.on('close', () => {
+        if (!file.destroyed) file.destroy();
       });
       file.pipe(res);
     }

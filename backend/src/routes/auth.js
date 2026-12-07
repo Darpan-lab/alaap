@@ -3,7 +3,8 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import Setting from '../models/Setting.js';
-import { auth } from '../middleware/auth.js';
+import { auth, clearMediaCookie } from '../middleware/auth.js';
+import { getJwtSecret, createFailureLimiter } from '../config/security.js';
 
 const router = express.Router();
 
@@ -11,6 +12,21 @@ const router = express.Router();
 const getSetting = async (key, defaultValue) => {
   const setting = await Setting.findOne({ key });
   return setting ? setting.value : defaultValue;
+};
+
+// Brute-force protection: only failed attempts count, tracked per client IP and per target username
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const loginIpLimiter = createFailureLimiter({ windowMs: LOGIN_WINDOW_MS, max: 30 });
+const loginUserLimiter = createFailureLimiter({ windowMs: LOGIN_WINDOW_MS, max: 10 });
+const registerIpLimiter = createFailureLimiter({ windowMs: 60 * 60 * 1000, max: 20 });
+
+const clientIp = (req) => req.ip || req.socket?.remoteAddress || 'unknown';
+
+const tooManyAttempts = (res, retryAfterSec) => {
+  res.setHeader('Retry-After', String(retryAfterSec));
+  return res.status(429).json({
+    error: `Too many attempts. Please try again in ${Math.ceil(retryAfterSec / 60)} minute(s).`
+  });
 };
 
 // Get public registration settings (unauthenticated)
@@ -30,9 +46,15 @@ router.post('/register', async (req, res) => {
   try {
     const { username, password, inviteCode } = req.body;
 
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
       return res.status(400).json({ error: 'Username and password are required.' });
     }
+
+    // Every registration attempt counts, which also slows invite-code guessing and account spam
+    const ip = clientIp(req);
+    const registerWait = registerIpLimiter.retryAfterSec(ip);
+    if (registerWait > 0) return tooManyAttempts(res, registerWait);
+    registerIpLimiter.recordFailure(ip);
 
     // Check if registration is enabled
     const signupEnabled = await getSetting('signupEnabled', true);
@@ -91,7 +113,7 @@ router.post('/register', async (req, res) => {
     // Create JWT Token
     const token = jwt.sign(
       { id: user._id, username: user.username, isAdmin: user.isAdmin, role: user.role },
-      process.env.JWT_SECRET || 'alaap_super_secret_session_key_987654321_jwt',
+      getJwtSecret(),
       { expiresIn: '30d' }
     );
 
@@ -120,19 +142,29 @@ router.post('/login', async (req, res) => {
   try {
     const { username, password } = req.body;
 
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
       return res.status(400).json({ error: 'Username and password are required.' });
     }
 
-    const user = await User.findOne({ username: username.toLowerCase() });
+    const ip = clientIp(req);
+    const userKey = username.toLowerCase();
+    const loginWait = Math.max(loginIpLimiter.retryAfterSec(ip), loginUserLimiter.retryAfterSec(userKey));
+    if (loginWait > 0) return tooManyAttempts(res, loginWait);
+
+    const user = await User.findOne({ username: userKey });
     if (!user) {
+      loginIpLimiter.recordFailure(ip);
+      loginUserLimiter.recordFailure(userKey);
       return res.status(400).json({ error: 'Invalid credentials. User does not exist.' });
     }
 
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) {
+      loginIpLimiter.recordFailure(ip);
+      loginUserLimiter.recordFailure(userKey);
       return res.status(400).json({ error: 'Invalid credentials. Incorrect password.' });
     }
+    loginUserLimiter.reset(userKey);
 
     if (user.role === 'Admin') {
       user.role = 'Regular';
@@ -146,7 +178,7 @@ router.post('/login', async (req, res) => {
 
     const token = jwt.sign(
       { id: user._id, username: user.username, isAdmin: isRootUser, role: user.role },
-      process.env.JWT_SECRET || 'alaap_super_secret_session_key_987654321_jwt',
+      getJwtSecret(),
       { expiresIn: '30d' }
     );
 
@@ -180,6 +212,12 @@ router.get('/me', auth, async (req, res) => {
     status: req.user.status,
     blockedUsers: req.user.blockedUsers || []
   });
+});
+
+// Logout: drop the media cookie so shared devices lose access to uploads and streams
+router.post('/logout', (req, res) => {
+  clearMediaCookie(req, res);
+  res.json({ message: 'Logged out.' });
 });
 
 export default router;

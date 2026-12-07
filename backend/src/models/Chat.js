@@ -96,6 +96,10 @@ const chatSchema = new mongoose.Schema({
       type: Boolean,
       default: false
     },
+    playbackRate: {
+      type: Number,
+      default: 1
+    },
     lastUpdatedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User'
@@ -153,6 +157,18 @@ const chatSchema = new mongoose.Schema({
     }
   }]
 }, { timestamps: true });
+
+// Every connect and chat list load looks chats up by member
+chatSchema.index({ members: 1, updatedAt: -1 });
+
+// Keep the per-chat watch history bounded; it is sent to every viewer on each video change
+const SYNC_PLAY_HISTORY_LIMIT = 50;
+chatSchema.pre('save', function trimSyncPlayHistory() {
+  const history = this.syncPlay?.history;
+  if (history && history.length > SYNC_PLAY_HISTORY_LIMIT) {
+    this.syncPlay.history = history.slice(-SYNC_PLAY_HISTORY_LIMIT);
+  }
+});
 
 const Chat = mongoose.model('Chat', chatSchema);
 export default Chat;

@@ -183,7 +183,15 @@ docker run -d \
    ```env
    PORT=5000
    MONGODB_URI=mongodb://127.0.0.1:27017/alaap
-   JWT_SECRET=your_super_secret_jwt_key_change_in_production
+   # Required. The server refuses to start without it. Generate one with:
+   #   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+   JWT_SECRET=<long random value>
+
+   # Optional: password for the initial root account (otherwise a random one is printed once on first start)
+   # ROOT_INITIAL_PASSWORD=<strong password>
+
+   # Optional: comma-separated origins allowed to call the API cross-origin (default: same-origin only)
+   # CORS_ORIGIN=https://alaap.example.com
 
    LIVEKIT_URL=wss://livekit.example.com
    LIVEKIT_API_KEY=your_livekit_api_key
@@ -377,8 +385,9 @@ server {
     location /uploads/ {
         proxy_pass http://127.0.0.1:5000/uploads/;
         proxy_set_header Host $host;
-        expires 30d;
-        add_header Cache-Control "public, no-transform";
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Uploads require login (media cookie), so they must never be stored in shared caches
+        add_header Cache-Control "private, max-age=3600";
     }
 }
 ```
@@ -424,9 +433,9 @@ sudo ufw enable
 
 ## 🔑 Default Administrator Credentials
 
-On first run with an empty MongoDB database, an initial admin user is created automatically:
+On first run with an empty MongoDB database, an initial root user is created automatically:
 
-- **Username**: `admin`
-- **Password**: `admin123456`
+- **Username**: `root`
+- **Password**: the value of `ROOT_INITIAL_PASSWORD` if set, otherwise a random password printed **once** in the backend log (`journalctl -u alaap`).
 
 *(Log in immediately after deployment and update your password in account settings).*

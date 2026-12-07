@@ -18,7 +18,7 @@ import { YtdlpConfigEditor } from './components/Admin/YtdlpConfigEditor';
 import { AlaapLogo } from './components/Brand/AlaapLogo';
 import './App.css';
 
-const APP_VERSION = '1.1.103';
+const APP_VERSION = '1.1.104';
 
 const EMOJI_CATEGORIES = [
   {
@@ -1948,6 +1948,70 @@ function App() {
   const isLocalSyncSuppressed = () => Date.now() < suppressLocalSyncUntilRef.current;
 
   const serverClockOffsetRef = useRef(null); // serverTime - clientDateNow (ms)
+  const clockSyncRef = useRef({ bestRttMs: Infinity, measuredAtMs: 0 });
+  const bufferingReportedRef = useRef(false); // true while the server has been told this player is stalled
+  const stalledTicksRef = useRef(0);
+  const bufferReportGraceUntilRef = useRef(0); // after a self-initiated resync, catch up alone before holding the group
+  const driftCorrectingRef = useRef(false);
+  const [syncPlayWaitingFor, setSyncPlayWaitingFor] = useState([]); // usernames the group is waiting on while they buffer
+
+  // NTP-style offset: a probe's error is bounded by its round trip, so the lowest-RTT sample wins.
+  // Measurements age out after a minute so the estimate follows clock drift and network changes.
+  const applyServerClockSample = (serverTime, sentAtMs, receivedAtMs) => {
+    if (!serverTime) return;
+    const rttMs = Math.max(0, receivedAtMs - sentAtMs);
+    const best = clockSyncRef.current;
+    const isStale = (receivedAtMs - best.measuredAtMs) > 60000;
+    if (serverClockOffsetRef.current === null || isStale || rttMs <= best.bestRttMs) {
+      serverClockOffsetRef.current = serverTime + (rttMs / 2) - receivedAtMs;
+      clockSyncRef.current = { bestRttMs: rttMs, measuredAtMs: receivedAtMs };
+    }
+  };
+
+  const measureServerClockOffset = (samples = 4) => {
+    const sock = socketRef.current;
+    if (!sock || !sock.connected) return;
+    let remaining = samples;
+    const probe = () => {
+      const sentAtMs = Date.now();
+      sock.emit('sync_play_time', {}, (reply) => {
+        applyServerClockSample(reply?.serverTime, sentAtMs, Date.now());
+        remaining -= 1;
+        if (remaining > 0 && sock.connected) setTimeout(probe, 150);
+      });
+    };
+    probe();
+  };
+
+  // Seconds a server-stamped message spent in transit, using the measured clock offset
+  const getServerTransitSec = (serverTime, nowMs, fallbackSec = 0) => {
+    if (!serverTime || serverClockOffsetRef.current === null) return fallbackSec;
+    return Math.max(0, Math.min(2, ((nowMs + serverClockOffsetRef.current) - serverTime) / 1000));
+  };
+
+  const setSyncPlayBufferingReported = (buffering) => {
+    if (bufferingReportedRef.current === buffering) return;
+    bufferingReportedRef.current = buffering;
+    if (!buffering) stalledTicksRef.current = 0;
+    const chatId = activeChatRef.current?._id;
+    if (chatId && socketRef.current?.connected) {
+      socketRef.current.emit('sync_play_buffering', { chatId, buffering });
+    }
+  };
+
+  // Adopt the group's shared playback speed locally
+  const applySharedPlaybackRate = (rate) => {
+    const nextRate = Number(rate);
+    if (!isFinite(nextRate) || nextRate <= 0) return videoPlaybackRateRef.current || 1;
+    if (Math.abs((videoPlaybackRateRef.current || 1) - nextRate) > 0.001) {
+      videoPlaybackRateRef.current = nextRate;
+      setVideoPlaybackRate(nextRate);
+      if (videoPlayerRef.current) {
+        videoPlayerRef.current.playbackRate = nextRate;
+      }
+    }
+    return nextRate;
+  };
   const authoritativeSyncRef = useRef(null); // { chatId, videoId, anchorTime, anchorLocalMs, isPlaying, durationSec, version, activeViewerCount }
   const pendingSyncApplyRef = useRef(null); // { chatId, videoId, anchorTime, anchorLocalMs, isPlaying, durationSec }
   const lastAppliedVersionRef = useRef({});
@@ -1997,6 +2061,11 @@ function App() {
   const [syncLagSec, setSyncLagSec] = useState(0);
   const peerProgressMapRef = useRef({});
   const lastSeekTimeRef = useRef(0);
+  const timelineProgressBarRef = useRef(null);
+  const lastDisplayedSecRef = useRef(-1);
+  const lastBufferedPctRef = useRef(-1);
+  const lastSyncLagRef = useRef(0);
+  const [isVideoBuffering, setIsVideoBuffering] = useState(false);
 
   const [jellyfinStatus, setJellyfinStatus] = useState({ configured: false, globalEnabled: false, userEnabled: false, canUseJellyfin: false });
   const [externalVideosStatus, setExternalVideosStatus] = useState({ configured: true, globalEnabled: true, canUseExternalVideos: false, ytDownloadEnabled: true });
@@ -2977,6 +3046,9 @@ function App() {
   const messagesCacheRef = useRef({});
   const chatOpenedAtRef = useRef(0);
   const pendingOpenScrollRef = useRef(false);
+  const messagesHasMoreRef = useRef({}); // chatId -> older messages still on the server
+  const loadingOlderMessagesRef = useRef(false);
+  const prependScrollRestoreRef = useRef(null); // feed scroll metrics captured before older messages are prepended
   const activeChatIdForLayout = activeChat?._id || null;
   useLayoutEffect(() => {
     if (!activeChatIdForLayout) return;
@@ -2990,6 +3062,14 @@ function App() {
     if (feed) feed.scrollTop = feed.scrollHeight;
     if (messages.length > 0) pendingOpenScrollRef.current = false;
   }, [messages, activeChatIdForLayout]);
+  // Keep the viewport anchored on the same message after older history is prepended above it
+  useLayoutEffect(() => {
+    const restore = prependScrollRestoreRef.current;
+    if (!restore) return;
+    prependScrollRestoreRef.current = null;
+    const feed = messagesFeedRef.current;
+    if (feed) feed.scrollTop = restore.top + (feed.scrollHeight - restore.height);
+  }, [messages]);
 
   useEffect(() => {
     chatsRef.current = chats;
@@ -2999,7 +3079,7 @@ function App() {
     if (!auth) return 0;
     let t = Number(auth.anchorTime) || 0;
     if (auth.isPlaying && auth.anchorLocalMs) {
-      t += Math.max(0, (Date.now() - auth.anchorLocalMs) / 1000);
+      t += Math.max(0, (Date.now() - auth.anchorLocalMs) / 1000) * (auth.playbackRate || 1);
     }
     if (auth.durationSec > 0 && t > auth.durationSec) {
       t = auth.durationSec;
@@ -3029,7 +3109,7 @@ function App() {
         action === 'seek' ||
         action === 'change_video' ||
         (isPlaying && drift > 0.35) ||
-        (!isPlaying && drift > 0.25)
+        (!isPlaying && drift > 0.05)
       ) {
         lastSeekTimeRef.current = Date.now();
         video.currentTime = clampedTarget;
@@ -3117,11 +3197,19 @@ function App() {
     setVideoDuration(0);
     setVideoBufferedRanges([]);
     setSyncLagSec(0);
+    setIsVideoBuffering(false);
+    lastDisplayedSecRef.current = -1;
+    lastBufferedPctRef.current = -1;
+    lastSyncLagRef.current = 0;
     setSyncPlayAutoplayBlocked(false);
     jellyfinDurationRef.current = null;
     peerProgressMapRef.current = {};
     authoritativeSyncRef.current = null;
     pendingSyncApplyRef.current = null;
+    bufferingReportedRef.current = false;
+    stalledTicksRef.current = 0;
+    driftCorrectingRef.current = false;
+    setSyncPlayWaitingFor([]);
     if (!preserveHistory) {
       setSyncPlayHistory([]);
     }
@@ -3141,9 +3229,9 @@ function App() {
 
       const nowMs = Date.now();
       const rttMs = Math.max(0, nowMs - reqStartMs);
-      if (state.serverTime) {
-        serverClockOffsetRef.current = state.serverTime + (rttMs / 2) - nowMs;
-      }
+      applyServerClockSample(state.serverTime, reqStartMs, nowMs);
+      // This viewer chose to (re)sync: let them catch up alone for a moment before their buffering can hold the group
+      bufferReportGraceUntilRef.current = nowMs + 6000;
 
       if (Array.isArray(state.history)) {
         setSyncPlayHistory(state.history);
@@ -3203,9 +3291,13 @@ function App() {
         return;
       }
 
+      const sharedRate = applySharedPlaybackRate(state.playbackRate);
+      const waitingNames = Array.isArray(state.waitingFor) ? state.waitingFor : [];
+      setSyncPlayWaitingFor(waitingNames);
+
       let targetTime = Number(state.currentTime) || 0;
       if (state.isPlaying) {
-        targetTime += rttMs / 2000;
+        targetTime += getServerTransitSec(state.serverTime, nowMs, rttMs / 2000) * sharedRate;
       }
       if (state.durationSec > 0) {
         targetTime = Math.min(targetTime, state.durationSec);
@@ -3219,6 +3311,8 @@ function App() {
         anchorTime: targetTime,
         anchorLocalMs: nowMs,
         isPlaying: Boolean(state.isPlaying),
+        playbackRate: sharedRate,
+        heldForBuffering: waitingNames.length > 0,
         durationSec: state.durationSec || 0,
         version: state.version || 0,
         activeViewerCount: state.activeViewerCount || 1
@@ -3439,6 +3533,7 @@ function App() {
     // Event listeners
     socket.on('connect', () => {
       console.log('Connected to socket server');
+      measureServerClockOffset();
       // If we already have an active chat loaded on connect/reconnect, join its room immediately
       if (activeChatRef.current) {
         joinedChatIdRef.current = activeChatRef.current._id;
@@ -3727,13 +3822,11 @@ function App() {
       });
     });
 
-    socket.on('sync_play_broadcast', ({ chatId, videoId, videoTitle, videoUrl, downloadStatus, downloadProgress, downloadError, action, currentTime, isPlaying, senderId, history, durationSec, serverTime, lastUpdatedAt, version, activeViewerCount }) => {
+    socket.on('sync_play_broadcast', ({ chatId, videoId, videoTitle, videoUrl, downloadStatus, downloadProgress, downloadError, action, currentTime, isPlaying, senderId, history, durationSec, serverTime, lastUpdatedAt, version, activeViewerCount, playbackRate, waitingFor }) => {
       const nowMs = Date.now();
-      if (serverTime) {
-        const sampleOffset = serverTime - nowMs;
-        serverClockOffsetRef.current = serverClockOffsetRef.current === null
-          ? sampleOffset
-          : (serverClockOffsetRef.current * 0.7 + sampleOffset * 0.3);
+      if (serverTime && serverClockOffsetRef.current === null) {
+        // Rough seed only (includes network delay); the dedicated clock probe replaces it with a proper estimate
+        serverClockOffsetRef.current = serverTime - nowMs;
       }
 
       // Drop out-of-order stale updates for the same chat
@@ -3744,10 +3837,12 @@ function App() {
         lastAppliedVersionRef.current[chatId] = version;
       }
 
+      const broadcastRate = (isFinite(Number(playbackRate)) && Number(playbackRate) > 0)
+        ? Number(playbackRate)
+        : (authoritativeSyncRef.current?.playbackRate || videoPlaybackRateRef.current || 1);
       let projectedTime = Number(currentTime) || 0;
-      if (isPlaying && serverTime && serverClockOffsetRef.current !== null) {
-        const transitSec = Math.max(0, Math.min(2, ((nowMs + serverClockOffsetRef.current) - serverTime) / 1000));
-        projectedTime += transitSec;
+      if (isPlaying) {
+        projectedTime += getServerTransitSec(serverTime, nowMs) * broadcastRate;
       }
       if (durationSec > 0 && projectedTime > durationSec) {
         projectedTime = durationSec;
@@ -3783,6 +3878,13 @@ function App() {
         if (history) {
           setSyncPlayHistory(history);
         }
+        applySharedPlaybackRate(broadcastRate);
+        const waitingNames = Array.isArray(waitingFor) ? waitingFor : [];
+        setSyncPlayWaitingFor(waitingNames);
+        if (action === 'change_video') {
+          bufferingReportedRef.current = false;
+          stalledTicksRef.current = 0;
+        }
 
         const authRecord = {
           chatId,
@@ -3790,6 +3892,8 @@ function App() {
           anchorTime: projectedTime,
           anchorLocalMs: nowMs,
           isPlaying: Boolean(isPlaying),
+          playbackRate: broadcastRate,
+          heldForBuffering: waitingNames.length > 0,
           durationSec: durationSec || authoritativeSyncRef.current?.durationSec || 0,
           version: version || 0,
           activeViewerCount: activeViewerCount || authoritativeSyncRef.current?.activeViewerCount || 1
@@ -3927,11 +4031,8 @@ function App() {
     socket.on('sync_play_ping_broadcast', ({ chatId, userId, currentTime, isPlaying, serverTime, activeViewerCount }) => {
       if (activeChatRef.current && activeChatRef.current._id === chatId && userId) {
         const nowMs = Date.now();
-        if (serverTime) {
-          const sampleOffset = serverTime - nowMs;
-          serverClockOffsetRef.current = serverClockOffsetRef.current === null
-            ? sampleOffset
-            : (serverClockOffsetRef.current * 0.8 + sampleOffset * 0.2);
+        if (serverTime && serverClockOffsetRef.current === null) {
+          serverClockOffsetRef.current = serverTime - nowMs;
         }
         peerProgressMapRef.current[userId] = {
           currentTime: currentTime || 0,
@@ -4149,6 +4250,8 @@ function App() {
       if (document.hidden) {
         // Suppress any browser-initiated background pause so it never pauses for other users
         suppressLocalSync(1500);
+        // A backgrounded tab must never keep the group waiting on its buffering
+        setSyncPlayBufferingReported(false);
         return;
       }
       if (activeChatRef.current?._id && syncPlayActiveRef.current && !showSyncPlayHistoryTabRef.current) {
@@ -4445,6 +4548,7 @@ function App() {
       if (response.ok) {
         const data = await response.json();
         messagesCacheRef.current[chatId] = data;
+        messagesHasMoreRef.current[chatId] = response.headers.get('X-Has-More') === '1';
         // On mobile, wait for the slide-in animation to finish before the heavy feed re-render
         if (window.innerWidth <= 768) {
           const remaining = 300 - (performance.now() - chatOpenedAtRef.current);
@@ -4458,6 +4562,44 @@ function App() {
       console.error('Error fetching messages:', err);
     }
   };
+
+  // Loads the previous page of history when the user scrolls near the top of the feed
+  async function loadOlderMessages() {
+    const chatId = activeChatRef.current?._id;
+    if (!chatId || loadingOlderMessagesRef.current || !messagesHasMoreRef.current[chatId]) return;
+    const cached = messagesCacheRef.current[chatId] || [];
+    const oldest = cached.find(m => m && m.createdAt && m._id);
+    if (!oldest) return;
+
+    loadingOlderMessagesRef.current = true;
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/chats/${chatId}/messages?before=${encodeURIComponent(oldest.createdAt)}`,
+        { headers: { 'Authorization': `Bearer ${token}` } }
+      );
+      if (!response.ok) return;
+      const older = await response.json();
+      messagesHasMoreRef.current[chatId] = response.headers.get('X-Has-More') === '1';
+      if (!Array.isArray(older) || older.length === 0) return;
+
+      const prependOlder = (list) => {
+        const known = new Set(list.map(m => m._id));
+        return [...older.filter(m => !known.has(m._id)), ...list];
+      };
+      messagesCacheRef.current[chatId] = prependOlder(messagesCacheRef.current[chatId] || []);
+      if (String(activeChatRef.current?._id || '') !== String(chatId)) return;
+
+      const feed = messagesFeedRef.current;
+      if (feed) {
+        prependScrollRestoreRef.current = { height: feed.scrollHeight, top: feed.scrollTop };
+      }
+      setMessages(prev => prependOlder(prev));
+    } catch (err) {
+      console.error('Error loading older messages:', err);
+    } finally {
+      loadingOlderMessagesRef.current = false;
+    }
+  }
 
   const handleSearchUsers = async (e) => {
     const val = e.target.value;
@@ -5286,14 +5428,16 @@ function App() {
     };
   }, [syncPlayActive, showSyncPlayHistoryTab, activeChat?._id, syncPlayVideoId, syncPlayDownloadStatus, syncPlayVideoUrl]);
 
-  // Fetch duration for Jellyfin streamed videos if available
+  // Fetch duration for Jellyfin streamed videos only if not already known
   useEffect(() => {
-    if (!syncPlayVideoId || !syncPlayVideoId.includes('/jellyfin/stream/')) return;
-    const parts = syncPlayVideoId.split('/stream/');
-    if (parts.length < 2) return;
-    const itemId = parts[1];
+    if (!syncPlayVideoId) return;
+    if (jellyfinDurationRef.current && jellyfinDurationRef.current > 0) return;
+    const isJf = syncPlayVideoId.startsWith('jellyfin:') || syncPlayVideoId.includes('/jellyfin/stream/');
+    if (!isJf) return;
+    const itemId = syncPlayVideoId.replace(/^jellyfin:/, '').replace(/.*\/jellyfin\/stream\//, '').split('?')[0].trim();
+    if (!itemId) return;
 
-    fetch(`${API_BASE_URL}/jellyfin/info/${itemId}`, {
+    fetch(`${API_BASE_URL}/jellyfin/info/${encodeURIComponent(itemId)}`, {
       headers: { 'Authorization': `Bearer ${token}` }
     })
       .then(res => res.ok ? res.json() : null)
@@ -5310,6 +5454,7 @@ function App() {
   useEffect(() => {
     let interval;
     let tickCounter = 0;
+    let clockProbeCounter = 0;
 
     if (syncPlayActive && !showSyncPlayHistoryTab && activeChat?._id && syncPlayVideoId) {
       interval = setInterval(() => {
@@ -5341,6 +5486,29 @@ function App() {
             return;
           }
 
+          // Re-measure the server clock offset every ~30s
+          clockProbeCounter++;
+          if (clockProbeCounter >= 60) {
+            clockProbeCounter = 0;
+            measureServerClockOffset(2);
+          }
+
+          // Tell the group when this player is stalled so everyone waits instead of running ahead
+          if (syncPlayDownloadStatusRef.current === 'completed' && video) {
+            const liveAuth = authoritativeSyncRef.current;
+            const wantsPlayback = Boolean(liveAuth && liveAuth.chatId === activeChat._id && (liveAuth.isPlaying || liveAuth.heldForBuffering));
+            const isStalled = wantsPlayback && video.readyState < 3 && !video.ended && !video.error && !isDraggingTimelineRef.current;
+            if (isStalled) {
+              stalledTicksRef.current += 1;
+              if (stalledTicksRef.current >= 2 && now >= bufferReportGraceUntilRef.current) {
+                setSyncPlayBufferingReported(true);
+              }
+            } else {
+              stalledTicksRef.current = 0;
+              setSyncPlayBufferingReported(false);
+            }
+          }
+
           // Emit heartbeat ping every ~2s (4 * 500ms)
           tickCounter++;
           if (tickCounter >= 4) {
@@ -5356,13 +5524,19 @@ function App() {
           }
 
           if (isDraggingTimelineRef.current || isLocalSyncSuppressed() || isRecentlySeeked || isElementSeeking) {
-            setSyncLagSec(0);
+            if (lastSyncLagRef.current !== 0) {
+              lastSyncLagRef.current = 0;
+              setSyncLagSec(0);
+            }
             return;
           }
 
           const auth = authoritativeSyncRef.current;
           if (!auth || auth.chatId !== activeChat._id) {
-            setSyncLagSec(0);
+            if (lastSyncLagRef.current !== 0) {
+              lastSyncLagRef.current = 0;
+              setSyncLagSec(0);
+            }
             return;
           }
 
@@ -5370,11 +5544,13 @@ function App() {
           const signedDrift = expectedTime - localTime; // > 0 means local player is behind, < 0 means ahead
           const absDrift = Math.abs(signedDrift);
 
-          // Update lag/drift indicator for Force Sync button
-          if (isFinite(signedDrift) && !isNaN(signedDrift) && absDrift > 0.4) {
-            setSyncLagSec(signedDrift);
-          } else {
-            setSyncLagSec(0);
+          // Deduplicated lag/drift indicator for Force Sync button (0.1s granularity prevents redundant App re-renders)
+          const nextLag = (isFinite(signedDrift) && !isNaN(signedDrift) && absDrift > 0.4)
+            ? Math.round(signedDrift * 10) / 10
+            : 0;
+          if (nextLag !== lastSyncLagRef.current) {
+            lastSyncLagRef.current = nextLag;
+            setSyncLagSec(nextLag);
           }
 
           // Smooth continuous drift correction when playing with other viewers (or after slight stall)
@@ -5390,28 +5566,35 @@ function App() {
             hasOtherViewers
           ) {
             const baseRate = videoPlaybackRateRef.current || 1;
-            if (absDrift <= 0.35) {
-              if (Math.abs(video.playbackRate - baseRate) > 0.001) {
-                video.playbackRate = baseRate;
-              }
-            } else if (absDrift <= 1.5 && baseRate === 1) {
-              // Gentle invisible micro-nudge to lock timelines smoothly without stuttering or re-buffering
-              const nudgeRate = signedDrift > 0 ? 1.05 : 0.95;
-              if (Math.abs(video.playbackRate - nudgeRate) > 0.001) {
-                video.playbackRate = nudgeRate;
-              }
-            } else if (absDrift > 1.5 && (now - lastAutoSeekMsRef.current) > 5000) {
+            if (absDrift > 1.5 && (now - lastAutoSeekMsRef.current) > 5000) {
               // Crisp single seek when drifted far behind/ahead (with 5s cooldown to avoid thrashing)
               lastAutoSeekMsRef.current = now;
               lastSeekTimeRef.current = now;
               suppressLocalSync(650);
+              driftCorrectingRef.current = false;
               video.playbackRate = baseRate;
               const target = localDuration > 0 ? Math.min(expectedTime, Math.max(0, localDuration - 0.05)) : expectedTime;
               video.currentTime = target;
               setVideoCurrentTime(target);
               setSyncLagSec(0);
+            } else if (absDrift < (driftCorrectingRef.current ? 0.04 : 0.12)) {
+              // Inside the dead band (hysteresis: start correcting above 120 ms, stop once within 40 ms)
+              driftCorrectingRef.current = false;
+              if (Math.abs(video.playbackRate - baseRate) > 0.001) {
+                video.playbackRate = baseRate;
+              }
+            } else {
+              // Proportional, inaudible speed correction at any shared speed: up to +/-10%, at least 2%
+              driftCorrectingRef.current = true;
+              let adjust = Math.max(-0.1, Math.min(0.1, signedDrift * 0.5));
+              if (Math.abs(adjust) < 0.02) adjust = signedDrift > 0 ? 0.02 : -0.02;
+              const correctedRate = baseRate * (1 + adjust);
+              if (Math.abs(video.playbackRate - correctedRate) > 0.004) {
+                video.playbackRate = correctedRate;
+              }
             }
           } else if (video && Math.abs(video.playbackRate - (videoPlaybackRateRef.current || 1)) > 0.001) {
+            driftCorrectingRef.current = false;
             video.playbackRate = videoPlaybackRateRef.current || 1;
           }
         } catch (e) {
@@ -5423,6 +5606,9 @@ function App() {
     }
     return () => {
       clearInterval(interval);
+      driftCorrectingRef.current = false;
+      stalledTicksRef.current = 0;
+      setSyncPlayBufferingReported(false);
       if (videoPlayerRef.current) {
         videoPlayerRef.current.playbackRate = videoPlaybackRateRef.current || 1;
       }
@@ -5684,10 +5870,37 @@ function App() {
   };
 
   const handleVideoPlaybackRateChange = (rate) => {
-    if (videoPlayerRef.current) {
-      videoPlayerRef.current.playbackRate = rate;
+    const video = videoPlayerRef.current;
+    if (video) {
+      video.playbackRate = rate;
     }
+    videoPlaybackRateRef.current = rate;
     setVideoPlaybackRate(rate);
+
+    // Speed is shared: re-anchor the group timeline at the current position and broadcast the new rate
+    const chat = activeChatRef.current;
+    if (!chat || !syncPlayActiveRef.current || !syncPlayVideoIdRef.current || !socketRef.current?.connected) return;
+    const prevAuth = authoritativeSyncRef.current;
+    const hasAuth = Boolean(prevAuth && prevAuth.chatId === chat._id);
+    const currentTime = hasAuth ? getLiveAuthoritativeTime(prevAuth) : (video?.currentTime || 0);
+    const isPlaying = hasAuth ? Boolean(prevAuth.isPlaying) : Boolean(video && !video.paused);
+    authoritativeSyncRef.current = {
+      ...(prevAuth || {}),
+      chatId: chat._id,
+      videoId: syncPlayVideoIdRef.current,
+      anchorTime: currentTime,
+      anchorLocalMs: Date.now(),
+      isPlaying,
+      playbackRate: rate
+    };
+    socketRef.current.emit('sync_play_update', {
+      chatId: chat._id,
+      videoId: syncPlayVideoIdRef.current,
+      action: 'rate',
+      currentTime,
+      isPlaying,
+      playbackRate: rate
+    });
   };
 
   const handleVolumeChange = (e) => {
@@ -5833,7 +6046,10 @@ function App() {
 
   const updateBufferedRanges = (video) => {
     if (!video || !video.buffered || video.buffered.length === 0) {
-      setVideoBufferedRanges([]);
+      if (lastBufferedPctRef.current !== 0) {
+        lastBufferedPctRef.current = 0;
+        setVideoBufferedRanges([]);
+      }
       return;
     }
 
@@ -5847,7 +6063,10 @@ function App() {
     }
 
     if (!effDur || effDur <= 0) {
-      setVideoBufferedRanges([]);
+      if (lastBufferedPctRef.current !== 0) {
+        lastBufferedPctRef.current = 0;
+        setVideoBufferedRanges([]);
+      }
       return;
     }
 
@@ -5862,7 +6081,9 @@ function App() {
       }
     }
 
-    const endPct = Math.max(0, Math.min(100, (bufferedEnd / effDur) * 100));
+    const endPct = Math.round(Math.max(0, Math.min(100, (bufferedEnd / effDur) * 100)) * 2) / 2;
+    if (endPct === lastBufferedPctRef.current) return;
+    lastBufferedPctRef.current = endPct;
     setVideoBufferedRanges(endPct > 0 ? [{ start: 0, end: endPct }] : []);
   };
 
@@ -5945,6 +6166,11 @@ function App() {
     setSyncPlayDownloadProgress(isDirectStream ? 100 : 0);
     setSyncPlayDownloadError('');
     setSyncPlayIsPlaying(false);
+    setVideoCurrentTime(0);
+    setVideoBufferedRanges([]);
+    lastDisplayedSecRef.current = -1;
+    lastBufferedPctRef.current = -1;
+    setIsVideoBuffering(isDirectStream);
     setSyncPlayInputUrl('');
   };
 
@@ -6480,6 +6706,8 @@ function App() {
   };
 
   function logout() {
+    // Drop the httpOnly media cookie so uploads and streams stop loading on this device
+    fetch(`${API_BASE_URL}/auth/logout`, { method: 'POST' }).catch(() => {});
     localStorage.removeItem('alaap_token');
     setToken('');
     setUser(null);
@@ -7280,7 +7508,13 @@ function App() {
                 >
                   <div ref={setMobileCallSlot} className="mobile-voice-call-slot" />
                   {/* Message History Feed */}
-                  <div ref={messagesFeedRef} className="messages-feed">
+                  <div
+                    ref={messagesFeedRef}
+                    className="messages-feed"
+                    onScroll={(e) => {
+                      if (e.currentTarget.scrollTop < 240) loadOlderMessages();
+                    }}
+                  >
                 {messages.map((msg, index) => {
                   const currentUserId = (user?.id || user?._id)?.toString();
                   const isOwn = Boolean(msg.sender && (msg.sender._id || msg.sender)?.toString() === currentUserId);
@@ -8179,8 +8413,16 @@ function App() {
                           key={syncPlayVideoUrl}
                           ref={videoPlayerRef}
                           src={`${API_BASE_URL.replace(/\/api\/?$/, '')}${syncPlayVideoUrl}`}
+                          preload="auto"
+                          playsInline
                           crossOrigin="anonymous"
                           style={{ width: '100%', height: '100%', objectFit: 'contain', cursor: 'pointer' }}
+                          onLoadStart={() => setIsVideoBuffering(true)}
+                          onLoadedData={() => setIsVideoBuffering(false)}
+                          onCanPlay={() => { setIsVideoBuffering(false); setSyncPlayBufferingReported(false); }}
+                          onPlaying={() => { setIsVideoBuffering(false); setSyncPlayBufferingReported(false); }}
+                          onWaiting={() => setIsVideoBuffering(true)}
+                          onError={() => setIsVideoBuffering(false)}
                           onPlay={handleVideoPlay}
                           onPause={handleVideoPause}
                           onSeeking={() => {
@@ -8190,36 +8432,52 @@ function App() {
                           onSeeked={(e) => {
                             lastSeekTimeRef.current = Date.now();
                             setSyncLagSec(0);
+                            setIsVideoBuffering(false);
                             updateBufferedRanges(e.target);
                           }}
                           onLoadedMetadata={(e) => {
                             if (jellyfinDurationRef.current && jellyfinDurationRef.current > 0) {
-                              setVideoDuration(jellyfinDurationRef.current);
+                              setVideoDuration(prev => prev === jellyfinDurationRef.current ? prev : jellyfinDurationRef.current);
                             } else {
                               const dur = e.target.duration;
-                              if (dur && isFinite(dur) && dur > 0) setVideoDuration(dur);
+                              if (dur && isFinite(dur) && dur > 0) {
+                                setVideoDuration(prev => Math.abs(prev - dur) < 0.05 ? prev : dur);
+                              }
                             }
                             handleVideoLoadedMetadata(e);
                             updateBufferedRanges(e.target);
                           }}
                           onDurationChange={(e) => {
                             if (jellyfinDurationRef.current && jellyfinDurationRef.current > 0) {
-                              setVideoDuration(jellyfinDurationRef.current);
+                              setVideoDuration(prev => prev === jellyfinDurationRef.current ? prev : jellyfinDurationRef.current);
                             } else {
                               const dur = e.target.duration;
-                              if (dur && isFinite(dur) && dur > 0) setVideoDuration(dur);
+                              if (dur && isFinite(dur) && dur > 0) {
+                                setVideoDuration(prev => Math.abs(prev - dur) < 0.05 ? prev : dur);
+                              }
                             }
                             updateBufferedRanges(e.target);
                           }}
                           onTimeUpdate={(e) => {
+                            const cur = e.target.currentTime || 0;
+                            const effDur = (jellyfinDurationRef.current && jellyfinDurationRef.current > 0)
+                              ? jellyfinDurationRef.current
+                              : (isFinite(e.target.duration) && e.target.duration > 0 ? e.target.duration : videoDuration);
+
                             if (!isDraggingTimelineRef.current && !e.target.seeking) {
-                              setVideoCurrentTime(e.target.currentTime);
+                              // Smooth 60fps DOM progress bar update without triggering full App re-render on every tick
+                              if (timelineProgressBarRef.current && effDur > 0) {
+                                const pct = Math.max(0, Math.min(100, (cur / effDur) * 100));
+                                timelineProgressBarRef.current.style.width = `${pct}%`;
+                              }
+                              const wholeSec = Math.floor(cur);
+                              if (wholeSec !== lastDisplayedSecRef.current) {
+                                lastDisplayedSecRef.current = wholeSec;
+                                setVideoCurrentTime(cur);
+                              }
                             }
-                            if (jellyfinDurationRef.current && jellyfinDurationRef.current > 0) {
-                              setVideoDuration(jellyfinDurationRef.current);
-                            } else {
-                              const dur = e.target.duration;
-                              if (dur && isFinite(dur) && dur > 0) setVideoDuration(dur);
+                            if (effDur > 0 && Math.abs(videoDuration - effDur) > 0.25) {
+                              setVideoDuration(effDur);
                             }
                             updateBufferedRanges(e.target);
                           }}
@@ -8228,6 +8486,35 @@ function App() {
                           }}
                           onClick={handleVideoAreaClick}
                         />
+
+                        {(isVideoBuffering || syncPlayWaitingFor.length > 0) && !syncPlayAutoplayBlocked && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              top: '14px',
+                              right: '14px',
+                              padding: '5px 10px',
+                              borderRadius: '999px',
+                              background: 'rgba(14, 16, 15, 0.75)',
+                              border: '1px solid rgba(255, 255, 255, 0.14)',
+                              color: '#fff',
+                              fontSize: '11px',
+                              fontWeight: 500,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              pointerEvents: 'none',
+                              zIndex: 12
+                            }}
+                          >
+                            <Loader2 size={13} className="animate-spin" />
+                            <span>
+                              {syncPlayWaitingFor.length > 0
+                                ? `Waiting for ${syncPlayWaitingFor.join(', ')} to buffer...`
+                                : 'Buffering...'}
+                            </span>
+                          </div>
+                        )}
 
                         {syncPlayAutoplayBlocked && (
                           <div
@@ -8350,11 +8637,12 @@ function App() {
                               />
                             ))}
                             <div 
+                              ref={timelineProgressBarRef}
                               className="custom-timeline-progress"
                               style={{
                                 width: `${videoDuration ? (videoCurrentTime / videoDuration) * 100 : 0}%`,
                                 height: '100%',
-                                background: '#14b8a6', // blue color timeline
+                                background: 'var(--primary)',
                                 borderRadius: '4px',
                                 position: 'relative',
                                 zIndex: 1
@@ -8372,7 +8660,7 @@ function App() {
                                   borderRadius: '50%',
                                   background: '#fff',
                                   boxShadow: '0 2px 6px rgba(0,0,0,0.6)',
-                                  border: '2px solid #14b8a6',
+                                  border: '2px solid var(--primary)',
                                   transition: 'transform 0.15s ease, opacity 0.15s ease',
                                   opacity: (isHoveringTimeline || isDraggingTimeline) ? 1 : 0.8
                                 }}
@@ -10462,7 +10750,7 @@ function App() {
         isDownloadingVideo={syncPlayDownloadStatus === 'downloading' || activeChat?.syncPlay?.downloadStatus === 'downloading'}
         downloadingUser={syncPlayDownloadDetails?.downloadingBy || activeChat?.syncPlay?.downloadingBy || activeChat?.syncPlay?.senderName}
         onLoadYoutubeUrl={(url) => handleChangeVideo(url)}
-        onSelectExternalVideo={(streamUrl) => handleChangeVideo(streamUrl)}
+        onSelectExternalVideo={(streamUrl, videoTitle, durationSec) => handleChangeVideo(streamUrl, durationSec)}
         onSelectJellyfinVideo={(streamUrl, videoTitle, durationSec) => handleChangeVideo(streamUrl, durationSec)}
         externalVideosStatus={externalVideosStatus}
         jellyfinStatus={jellyfinStatus}

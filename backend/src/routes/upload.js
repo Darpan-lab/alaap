@@ -2,7 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import path from 'path';
 import https from 'https';
-import { auth } from '../middleware/auth.js';
+import { auth, mediaAuth } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -51,10 +51,10 @@ router.post('/', auth, upload.single('file'), (req, res) => {
 });
 
 // GET YouTube Thumbnail Proxy to bypass CORS policies
-router.get('/proxy-thumb', (req, res) => {
+router.get('/proxy-thumb', mediaAuth, (req, res) => {
   const { videoId } = req.query;
-  if (!videoId) {
-    return res.status(400).json({ error: 'videoId query parameter is required.' });
+  if (typeof videoId !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+    return res.status(400).json({ error: 'A valid videoId query parameter is required.' });
   }
 
   const url = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;

@@ -7,7 +7,6 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import jwt from 'jsonwebtoken';
 import { spawn } from 'child_process';
 import crypto from 'crypto';
 import registerCallHandlers from './socket/callHandler.js';
@@ -24,30 +23,35 @@ import usersRoutes from './routes/users.js';
 import chatsRoutes from './routes/chats.js';
 import adminRoutes, { getSetting } from './routes/admin.js';
 import uploadRoutes from './routes/upload.js';
-import jellyfinRoutes, { getJellyfinConfig, getJellyfinAuth } from './routes/jellyfin.js';
+import jellyfinRoutes, { getJellyfinConfig, getJellyfinAuth, getCachedJellyfinItemMeta } from './routes/jellyfin.js';
 import externalVideosRoutes from './routes/externalVideos.js';
 import callsRoutes from './routes/calls.js';
 import webhooksRoutes from './routes/webhooks.js';
+import { probeMediaDuration, ensureMp4FastStart } from './utils/mediaProbe.js';
 
 import bcrypt from 'bcryptjs';
 
 import { getYtdlpBinary, getYtdlpTitleArgs, getYtdlpDownloadArgs } from './config/ytdlpConfig.js';
+import { assertSecurityConfig, getAllowedOrigins, escapeRegExp } from './config/security.js';
+import { mediaAuth, verifySessionToken } from './middleware/auth.js';
 
 dotenv.config();
+assertSecurityConfig();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+// Behind Nginx on the same host: trust loopback proxies so req.ip is the real client (needed for rate limiting)
+app.set('trust proxy', 'loopback');
 const server = http.createServer(app);
 
-// Configure Socket.io with CORS
-const io = new Server(server, {
-  cors: {
-    origin: '*', // For development
-    methods: ['GET', 'POST']
-  }
-});
+// Alaap is served same-origin (Vite proxy in dev, Nginx/Express in production), so cross-origin access
+// stays off unless CORS_ORIGIN explicitly lists trusted origins.
+const allowedOrigins = getAllowedOrigins();
+const io = new Server(server, allowedOrigins.length > 0
+  ? { cors: { origin: allowedOrigins, methods: ['GET', 'POST'] } }
+  : {});
 
 // Create uploads directory if it doesn't exist
 const uploadsDir = path.join(__dirname, '../uploads');
@@ -331,6 +335,110 @@ function isUserOnline(uid) {
   return Boolean(sockets && sockets.size > 0);
 }
 
+const MIN_PLAYBACK_RATE = 0.25;
+const MAX_PLAYBACK_RATE = 4;
+const BUFFER_WAIT_MAX_MS = 15000;   // longest the group waits for one buffering viewer
+const BUFFER_COOLDOWN_MS = 30000;   // a viewer who timed out cannot hold the group again for this long
+
+function normalizePlaybackRate(value) {
+  const rate = Number(value);
+  if (!isFinite(rate) || rate < MIN_PLAYBACK_RATE || rate > MAX_PLAYBACK_RATE) return 1;
+  return rate;
+}
+
+function getBufferingNames(session) {
+  return [...new Set([...session.bufferingSockets.values()].map(entry => entry.username))];
+}
+
+/** Drops any buffering hold without resuming playback (used when a person or a new video takes over). */
+function clearBufferHold(session) {
+  if (!session?.bufferingSockets) return;
+  for (const entry of session.bufferingSockets.values()) {
+    clearTimeout(entry.timer);
+  }
+  session.bufferingSockets.clear();
+  session.resumeAfterBuffer = false;
+}
+
+/** Server-originated state broadcast (no sender), applied by every viewer including the one who triggered it. */
+function emitSyncPlayState(session, action) {
+  const now = Date.now();
+  io.to(session.chatId).emit('sync_play_broadcast', {
+    chatId: session.chatId,
+    videoId: session.videoId,
+    videoTitle: session.videoTitle,
+    videoUrl: session.videoUrl,
+    downloadStatus: session.downloadStatus,
+    downloadProgress: session.downloadProgress,
+    downloadError: session.downloadError,
+    action,
+    currentTime: session.currentTime,
+    durationSec: session.durationSec,
+    isPlaying: session.isPlaying,
+    playbackRate: session.playbackRate,
+    waitingFor: getBufferingNames(session),
+    senderId: null,
+    senderName: '',
+    serverTime: now,
+    lastUpdatedAt: new Date(session.updatedAtServerMs || now).toISOString(),
+    version: session.version,
+    activeViewerCount: session.activeViewers.size
+  });
+}
+
+/** A viewer stalled: freeze the shared timeline so nobody runs ahead while they buffer. */
+function markSocketBuffering(session, socket) {
+  if (syncPlaySessions.get(session.chatId) !== session) return;
+  if (session.bufferingSockets.has(socket.id)) return;
+  if ((socket.data.bufferCooldownUntil || 0) > Date.now()) return;
+  if (session.activeViewers.size < 2) return;
+  // Nothing to hold when a person paused playback
+  if (!session.isPlaying && !session.resumeAfterBuffer) return;
+
+  const timer = setTimeout(() => {
+    socket.data.bufferCooldownUntil = Date.now() + BUFFER_COOLDOWN_MS;
+    markSocketReady(session, socket.id);
+  }, BUFFER_WAIT_MAX_MS);
+  session.bufferingSockets.set(socket.id, { username: socket.user.username, timer });
+
+  if (session.isPlaying) {
+    const now = Date.now();
+    session.currentTime = getProjectedSyncPlayState(session).currentTime;
+    session.isPlaying = false;
+    session.resumeAfterBuffer = true;
+    session.updatedAtServerMs = now;
+  }
+  session.version = (session.version || 0) + 1;
+  emitSyncPlayState(session, 'buffer_wait');
+}
+
+/** A viewer recovered, left, or timed out: resume for everyone once nobody is buffering. */
+function markSocketReady(session, socketId) {
+  const entry = session.bufferingSockets?.get(socketId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  session.bufferingSockets.delete(socketId);
+  if (syncPlaySessions.get(session.chatId) !== session) return;
+
+  if (session.bufferingSockets.size === 0 && session.resumeAfterBuffer) {
+    session.resumeAfterBuffer = false;
+    session.isPlaying = true;
+    session.updatedAtServerMs = Date.now();
+    session.version = (session.version || 0) + 1;
+    emitSyncPlayState(session, 'buffer_resume');
+  } else if (session.resumeAfterBuffer) {
+    // Still waiting on someone else: refresh the names shown to viewers
+    session.version = (session.version || 0) + 1;
+    emitSyncPlayState(session, 'buffer_wait');
+  }
+}
+
+/** A new video always starts at normal speed with no pending buffering hold. */
+function prepareSessionForNewVideo(session) {
+  clearBufferHold(session);
+  session.playbackRate = 1;
+}
+
 function getOrCreateSyncPlaySession(chatId, chatDoc = null) {
   const key = String(chatId);
   let session = syncPlaySessions.get(key);
@@ -349,11 +457,14 @@ function getOrCreateSyncPlaySession(chatId, chatDoc = null) {
       currentTime: isActive ? (Number(sp.currentTime) || 0) : 0,
       durationSec: isActive ? (Number(sp.durationSec) || 0) : 0,
       isPlaying: isActive ? Boolean(sp.isPlaying) : false,
+      playbackRate: isActive ? normalizePlaybackRate(sp.playbackRate) : 1,
       updatedAtServerMs: sp?.lastUpdatedAt ? new Date(sp.lastUpdatedAt).getTime() : Date.now(),
       version: 1,
       lastUpdatedBy: sp?.lastUpdatedBy ? String(sp.lastUpdatedBy) : null,
       participants: new Set(),
-      activeViewers: new Set()
+      activeViewers: new Set(),
+      bufferingSockets: new Map(), // socket.id -> { username, timer } for viewers the group is waiting on
+      resumeAfterBuffer: false     // true while playback is held only because someone is buffering
     };
     syncPlaySessions.set(key, session);
   }
@@ -367,7 +478,7 @@ function getProjectedSyncPlayState(session, history = undefined) {
 
   if (session.active && isPlaying && session.updatedAtServerMs) {
     const elapsedSec = Math.max(0, (now - session.updatedAtServerMs) / 1000);
-    projectedTime += elapsedSec;
+    projectedTime += elapsedSec * (session.playbackRate || 1);
     if (session.durationSec > 0 && projectedTime >= session.durationSec) {
       projectedTime = session.durationSec;
       isPlaying = false;
@@ -394,6 +505,8 @@ function getProjectedSyncPlayState(session, history = undefined) {
     currentTime: projectedTime,
     durationSec: session.durationSec || 0,
     isPlaying,
+    playbackRate: session.playbackRate || 1,
+    waitingFor: session.bufferingSockets ? getBufferingNames(session) : [],
     lastUpdatedBy: session.lastUpdatedBy,
     lastUpdatedAt: new Date(session.updatedAtServerMs || now).toISOString(),
     serverTime: now,
@@ -411,6 +524,7 @@ function getProjectedSyncPlayState(session, history = undefined) {
 async function resetSyncPlaySession(chatId, reason = 'all_offline') {
   const key = String(chatId);
   const existing = syncPlaySessions.get(key);
+  clearBufferHold(existing);
   const nextVersion = (existing?.version || 0) + 1;
   const now = Date.now();
 
@@ -426,11 +540,14 @@ async function resetSyncPlaySession(chatId, reason = 'all_offline') {
     currentTime: 0,
     durationSec: 0,
     isPlaying: false,
+    playbackRate: 1,
     updatedAtServerMs: now,
     version: nextVersion,
     lastUpdatedBy: null,
     participants: new Set(),
-    activeViewers: new Set()
+    activeViewers: new Set(),
+    bufferingSockets: new Map(),
+    resumeAfterBuffer: false
   };
   syncPlaySessions.set(key, resetState);
 
@@ -519,6 +636,26 @@ async function handleUserOfflineSyncPlayCleanup(offlineUserId) {
   }
 }
 
+// Presence is only sent to people who share a chat with the user (plus Root sessions), not to everyone.
+async function broadcastPresence(userId, status, knownChats = null) {
+  try {
+    const chats = knownChats || await Chat.find({ members: userId }).select('members').lean();
+    let emitter = io.to('presence_admins').to(`user_${userId}`);
+    const seen = new Set([String(userId)]);
+    for (const chat of chats) {
+      for (const member of chat.members || []) {
+        const memberId = member.toString();
+        if (seen.has(memberId)) continue;
+        seen.add(memberId);
+        emitter = emitter.to(`user_${memberId}`);
+      }
+    }
+    emitter.emit('user_status_change', { userId: String(userId), status });
+  } catch (err) {
+    console.error('Error broadcasting presence:', err);
+  }
+}
+
 async function isBlockedInDirectChat(chat, userId) {
   if (!chat || chat.isGroup) return false;
   const otherUserId = chat.members.find(m => m.toString() !== String(userId));
@@ -551,11 +688,19 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
     }
     
     const localUrl = `/uploads/syncplay/${videoKey}.mp4`;
+    const localFilePath = path.join(syncPlayDir, `${videoKey}.mp4`);
+    let probedDurationSec = 0;
+    try {
+      probedDurationSec = await probeMediaDuration(localFilePath);
+      ensureMp4FastStart(localFilePath).catch(() => {});
+    } catch {}
+
     const savedHistory = chat.syncPlay?.history || [];
     savedHistory.push({
       videoId: videoId,
       videoTitle: videoTitle,
       videoUrl: localUrl,
+      durationSec: probedDurationSec,
       addedBy: userId,
       addedByName: username || 'User',
       addedAt: new Date()
@@ -571,7 +716,7 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
       downloadProgress: 100,
       downloadError: '',
       currentTime: 0,
-      durationSec: 0,
+      durationSec: probedDurationSec,
       isPlaying: false,
       lastUpdatedBy: userId,
       lastUpdatedAt: new Date(now),
@@ -588,7 +733,8 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
     session.downloadProgress = 100;
     session.downloadError = '';
     session.currentTime = 0;
-    session.durationSec = 0;
+    prepareSessionForNewVideo(session);
+    session.durationSec = probedDurationSec;
     session.isPlaying = false;
     session.updatedAtServerMs = now;
     session.lastUpdatedBy = String(userId);
@@ -610,7 +756,7 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
       downloadError: '',
       action: 'change_video',
       currentTime: 0,
-      durationSec: 0,
+      durationSec: probedDurationSec,
       isPlaying: false,
       senderId: userId,
       senderName: username,
@@ -618,6 +764,8 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
       lastUpdatedAt: new Date(now).toISOString(),
       version: session.version,
       activeViewerCount: session.activeViewers.size,
+      playbackRate: session.playbackRate,
+      waitingFor: [],
       history: chat.syncPlay.history
     });
   } catch (err) {
@@ -737,6 +885,15 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
       }
     }
 
+    // Throttle Socket.IO progress broadcasts to ~6.5 Hz (150ms) unless stage changed or reached 100%
+    const emitNow = Date.now();
+    const stageChanged = downloadInfo.lastEmittedStage !== downloadInfo.stage;
+    if (!stageChanged && downloadInfo.progress < 100 && (emitNow - (downloadInfo.lastEmitMs || 0)) < 150) {
+      return;
+    }
+    downloadInfo.lastEmitMs = emitNow;
+    downloadInfo.lastEmittedStage = downloadInfo.stage;
+
     broadcastToChats(downloadInfo.chatIds, io, 'sync_play_download_progress', {
       status: 'downloading',
       progress: downloadInfo.progress,
@@ -845,7 +1002,7 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
 }
 
 // Middleware
-app.use(cors());
+app.use(cors({ origin: allowedOrigins.length > 0 ? allowedOrigins : false }));
 
 app.use((req, res, next) => {
   req.io = io;
@@ -859,12 +1016,39 @@ app.use('/api/webhooks', webhooksRoutes);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Serve uploaded files statically with CORS headers enabled
-app.use('/uploads', express.static(uploadsDir, {
-  setHeaders: (res) => {
+// Only media types browsers render passively may be displayed inline. Anything else (html, svg, js, ...)
+// is forced to download inside a sandbox so an uploaded file can never run script on Alaap's origin.
+const INLINE_SAFE_UPLOAD_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif', '.bmp', '.heic',
+  '.mp4', '.m4v', '.webm', '.mov', '.mkv',
+  '.mp3', '.m4a', '.ogg', '.oga', '.opus', '.wav', '.aac', '.flac',
+  '.pdf'
+]);
+
+// Serve uploaded files (login required) with Range exposure headers + 1h cache for fast HTML5 <video> seeking
+app.use('/uploads', mediaAuth, express.static(uploadsDir, {
+  maxAge: '1h',
+  acceptRanges: true,
+  setHeaders: (res, filePath, stat) => {
+    res.socket?.setNoDelay?.(true);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (!INLINE_SAFE_UPLOAD_EXTS.has(path.extname(filePath).toLowerCase())) {
+      res.setHeader('Content-Disposition', 'attachment');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Type');
+    res.setHeader('Accept-Ranges', 'bytes');
   }
 }));
+
+// A missing upload is a 404, not the single-page app's index.html
+app.use('/uploads', (req, res) => {
+  res.status(404).json({ error: 'File not found.' });
+});
 
 // Routes configuration
 app.use('/api/auth', authRoutes);
@@ -902,7 +1086,7 @@ io.use(async (socket, next) => {
       return next(new Error('Authentication error: Token missing'));
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'alaap_super_secret_session_key_987654321_jwt');
+    const decoded = verifySessionToken(token);
     const user = await User.findById(decoded.id).select('-password');
     if (!user) {
       return next(new Error('Authentication error: User not found'));
@@ -929,14 +1113,17 @@ io.on('connection', async (socket) => {
 
   // Update status to online in database
   await User.findByIdAndUpdate(userId, { status: 'online' });
-  io.emit('user_status_change', { userId, status: 'online' });
 
   // Join self room for private user updates
   socket.join(`user_${userId}`);
+  if (socket.user.role === 'Root' || (socket.user.isAdmin && socket.user.role !== 'Admin')) {
+    socket.join('presence_admins');
+  }
 
   // Mark all un-delivered messages in user's chats as delivered on connection
   try {
-    const userChats = await Chat.find({ members: userId });
+    const userChats = await Chat.find({ members: userId }).select('members').lean();
+    broadcastPresence(userId, 'online', userChats);
     const chatIds = userChats.map(c => c._id);
     const result = await Message.updateMany(
       { chat: { $in: chatIds }, deliveredTo: { $ne: userId } },
@@ -1318,9 +1505,28 @@ io.on('connection', async (socket) => {
     if (!chatId) return;
     const session = syncPlaySessions.get(String(chatId));
     if (session) {
+      markSocketReady(session, socket.id);
       session.activeViewers.delete(socket.id);
       // Intentionally keep userId in session.participants and NEVER pause playback:
       // switching tabs/views or closing local SyncPlay pane must not pause or end the session while online.
+    }
+  });
+
+  // NTP-style clock probe: the client measures round-trip time around this ack to estimate the server clock offset
+  socket.on('sync_play_time', (_payload, callback) => {
+    if (typeof callback === 'function') callback({ serverTime: Date.now() });
+  });
+
+  // A viewer reports that their player stalled (or recovered) so the group can wait for them
+  socket.on('sync_play_buffering', ({ chatId, buffering } = {}) => {
+    if (!chatId) return;
+    const session = syncPlaySessions.get(String(chatId));
+    // activeViewers only contains sockets that already passed the membership checks in sync_play_join
+    if (!session || !session.active || !session.activeViewers.has(socket.id)) return;
+    if (buffering) {
+      markSocketBuffering(session, socket);
+    } else {
+      markSocketReady(session, socket.id);
     }
   });
 
@@ -1347,7 +1553,7 @@ io.on('connection', async (socket) => {
 
   socket.on('sync_play_update', async (data) => {
     try {
-      const { chatId, videoId, action, currentTime, isPlaying, durationSec } = data || {};
+      const { chatId, videoId, action, currentTime, isPlaying, durationSec, playbackRate } = data || {};
       if (!chatId) return;
 
       const key = String(chatId);
@@ -1375,7 +1581,14 @@ io.on('connection', async (socket) => {
         if (!session.active && !videoId && !session.videoId) return;
 
         const now = Date.now();
-        const nextIsPlaying = isPlaying !== undefined ? Boolean(isPlaying) : (action === 'play');
+        let nextIsPlaying = isPlaying !== undefined ? Boolean(isPlaying) : (action === 'play');
+        if (action === 'play' || action === 'pause') {
+          // An explicit play/pause from a person always overrides a buffering hold
+          clearBufferHold(session);
+        } else if (session.resumeAfterBuffer) {
+          // Seeking or changing speed while the group waits on a buffering viewer keeps the hold in place
+          nextIsPlaying = false;
+        }
         let nextTime = Number(currentTime);
         if (!isFinite(nextTime) || isNaN(nextTime) || nextTime < 0) {
           nextTime = getProjectedSyncPlayState(session).currentTime;
@@ -1391,6 +1604,9 @@ io.on('connection', async (socket) => {
         if (videoId) session.videoId = videoId;
         session.currentTime = nextTime;
         session.isPlaying = nextIsPlaying;
+        if (action === 'rate') {
+          session.playbackRate = normalizePlaybackRate(playbackRate);
+        }
         session.updatedAtServerMs = now;
         session.lastUpdatedBy = userId;
         session.version = (session.version || 0) + 1;
@@ -1415,7 +1631,9 @@ io.on('connection', async (socket) => {
           serverTime: now,
           lastUpdatedAt: new Date(now).toISOString(),
           version: session.version,
-          activeViewerCount: session.activeViewers.size
+          activeViewerCount: session.activeViewers.size,
+          playbackRate: session.playbackRate,
+          waitingFor: getBufferingNames(session)
         });
 
         // Persist asynchronously with atomic $set (avoids VersionError on rapid play/pause/seek)
@@ -1428,6 +1646,7 @@ io.on('connection', async (socket) => {
               'syncPlay.currentTime': session.currentTime,
               'syncPlay.durationSec': session.durationSec,
               'syncPlay.isPlaying': session.isPlaying,
+              'syncPlay.playbackRate': session.playbackRate,
               'syncPlay.lastUpdatedBy': userId,
               'syncPlay.lastUpdatedAt': new Date(now)
             }
@@ -1462,28 +1681,11 @@ io.on('connection', async (socket) => {
           let title = cachedJfEntry?.videoTitle || 'Jellyfin Media';
           let fetchedDurationSec = durationSec || cachedJfEntry?.durationSec || 0;
           try {
-            const config = await getJellyfinConfig();
-            if (config.isConfigured) {
-              const { token, userId: jfUserId } = await getJellyfinAuth(config);
-              const res = await fetch(`${config.jellyfinUrl}/Users/${jfUserId}/Items/${itemId}`, {
-                headers: {
-                  'Authorization': `MediaBrowser Token="${token}"`,
-                  'X-Emby-Token': token
-                }
-              });
-              if (res.ok) {
-                const itemData = await res.json();
-                title = itemData.Name || title;
-                if (itemData.SeriesName) {
-                  const s = itemData.ParentIndexNumber ? `S${String(itemData.ParentIndexNumber).padStart(2, '0')}` : '';
-                  const e = itemData.IndexNumber ? `E${String(itemData.IndexNumber).padStart(2, '0')}` : '';
-                  title = `${itemData.SeriesName} ${s}${e} - ${itemData.Name}`;
-                } else if (itemData.ProductionYear) {
-                  title = `${itemData.Name} (${itemData.ProductionYear})`;
-                }
-                if (itemData.RunTimeTicks) {
-                  fetchedDurationSec = itemData.RunTimeTicks / 10000000;
-                }
+            const jfMeta = await getCachedJellyfinItemMeta(itemId);
+            if (jfMeta) {
+              title = jfMeta.title || title;
+              if (jfMeta.durationSec > 0) {
+                fetchedDurationSec = jfMeta.durationSec;
               }
             }
           } catch (err) {
@@ -1527,6 +1729,7 @@ io.on('connection', async (socket) => {
           session.downloadProgress = 100;
           session.downloadError = '';
           session.currentTime = 0;
+          prepareSessionForNewVideo(session);
           session.durationSec = fetchedDurationSec;
           session.isPlaying = false;
           session.updatedAtServerMs = now;
@@ -1551,6 +1754,8 @@ io.on('connection', async (socket) => {
             lastUpdatedAt: new Date(now).toISOString(),
             version: session.version,
             activeViewerCount: session.activeViewers.size,
+            playbackRate: session.playbackRate,
+            waitingFor: [],
             history: chat.syncPlay.history
           });
           return;
@@ -1570,10 +1775,16 @@ io.on('connection', async (socket) => {
             return;
           }
           const rawFilename = targetVideoId.replace('external:', '').replace(/.*\/api\/external-videos\/stream\//, '');
-          const filename = decodeURIComponent(rawFilename);
+          const filename = path.basename(decodeURIComponent(rawFilename.split('?')[0]));
           const ext = path.extname(filename);
           const title = path.basename(filename, ext) || 'External Video';
           const streamUrl = `/api/external-videos/stream/${encodeURIComponent(filename)}`;
+          const extFilePath = path.join(uploadsDir, 'external', filename);
+          let resolvedDurationSec = durationSec && durationSec > 0 ? durationSec : 0;
+          if (!resolvedDurationSec) {
+            resolvedDurationSec = await probeMediaDuration(extFilePath);
+          }
+          ensureMp4FastStart(extFilePath).catch(() => {});
           const now = Date.now();
 
           const savedHistory = chat.syncPlay?.history || [];
@@ -1581,7 +1792,7 @@ io.on('connection', async (socket) => {
             videoId: `external:${filename}`,
             videoTitle: title,
             videoUrl: streamUrl,
-            durationSec: durationSec || 0,
+            durationSec: resolvedDurationSec,
             addedBy: userId,
             addedByName: socket.user.username || 'User',
             addedAt: new Date(now)
@@ -1596,7 +1807,7 @@ io.on('connection', async (socket) => {
             downloadProgress: 100,
             downloadError: '',
             currentTime: 0,
-            durationSec: durationSec || 0,
+            durationSec: resolvedDurationSec,
             isPlaying: false,
             lastUpdatedBy: userId,
             lastUpdatedAt: new Date(now),
@@ -1612,7 +1823,8 @@ io.on('connection', async (socket) => {
           session.downloadProgress = 100;
           session.downloadError = '';
           session.currentTime = 0;
-          session.durationSec = durationSec || 0;
+          prepareSessionForNewVideo(session);
+          session.durationSec = resolvedDurationSec;
           session.isPlaying = false;
           session.updatedAtServerMs = now;
           session.lastUpdatedBy = userId;
@@ -1636,6 +1848,8 @@ io.on('connection', async (socket) => {
             lastUpdatedAt: new Date(now).toISOString(),
             version: session.version,
             activeViewerCount: session.activeViewers.size,
+            playbackRate: session.playbackRate,
+            waitingFor: [],
             history: chat.syncPlay.history
           });
           return;
@@ -1644,7 +1858,7 @@ io.on('connection', async (socket) => {
         // If it's a search query rather than a direct URL/ID, check database history for title matches first
         if (!targetVideoId.startsWith('http') && !targetVideoId.includes('www.') && !targetVideoId.includes('youtube.com') && !targetVideoId.includes('youtu.be') && targetVideoId.trim().length > 2) {
           const matchedChat = await Chat.findOne({
-            "syncPlay.history.videoTitle": { $regex: new RegExp(targetVideoId.trim(), 'i') }
+            "syncPlay.history.videoTitle": { $regex: new RegExp(escapeRegExp(targetVideoId.trim()), 'i') }
           });
           
           if (matchedChat && matchedChat.syncPlay && matchedChat.syncPlay.history) {
@@ -1706,6 +1920,7 @@ io.on('connection', async (socket) => {
           session.downloadProgress = 0;
           session.downloadError = '';
           session.currentTime = 0;
+          prepareSessionForNewVideo(session);
           session.durationSec = durationSec || 0;
           session.isPlaying = false;
           session.updatedAtServerMs = now;
@@ -1730,6 +1945,8 @@ io.on('connection', async (socket) => {
             lastUpdatedAt: new Date(now).toISOString(),
             version: session.version,
             activeViewerCount: session.activeViewers.size,
+            playbackRate: session.playbackRate,
+            waitingFor: [],
             history: chat.syncPlay.history
           });
 
@@ -1751,6 +1968,7 @@ io.on('connection', async (socket) => {
     if (session && session.active) {
       if (durationSec && isFinite(durationSec) && durationSec > 0 && !session.durationSec) {
         session.durationSec = durationSec;
+        Chat.updateOne({ _id: key }, { $set: { 'syncPlay.durationSec': durationSec } }).catch(() => {});
       }
       // If this socket is the sole active viewer playing, keep the server anchor aligned with their actual playback
       // (e.g., after local buffering) so late joiners land smoothly where they actually are.
@@ -1783,6 +2001,7 @@ io.on('connection', async (socket) => {
 
     // Immediately remove this socket from active viewers (never pauses playback for others!)
     for (const session of syncPlaySessions.values()) {
+      markSocketReady(session, socket.id);
       session.activeViewers.delete(socket.id);
     }
 
@@ -1805,7 +2024,7 @@ io.on('connection', async (socket) => {
       // Only set offline if they didn't reconnect on another socket
       if (!isUserOnline(userId)) {
         await User.findByIdAndUpdate(userId, { status: 'offline' });
-        io.emit('user_status_change', { userId, status: 'offline' });
+        await broadcastPresence(userId, 'offline');
         await handleUserOfflineSyncPlayCleanup(userId);
       }
     }, 3000);
@@ -1861,8 +2080,10 @@ const seedDatabase = async () => {
     // 2. Seed initial root user if database is empty
     const userCount = await User.countDocuments();
     if (userCount === 0) {
+      // No shared default password: use ROOT_INITIAL_PASSWORD if provided, otherwise a one-time random one
+      const initialPassword = process.env.ROOT_INITIAL_PASSWORD || crypto.randomBytes(12).toString('base64url');
       const salt = await bcrypt.genSalt(10);
-      const passwordHash = await bcrypt.hash('root123456', salt);
+      const passwordHash = await bcrypt.hash(initialPassword, salt);
 
       const rootUser = new User({
         username: 'root',
@@ -1876,7 +2097,10 @@ const seedDatabase = async () => {
       console.log('--------------------------------------------------');
       console.log('DATABASE IS EMPTY. SEEDED INITIAL ROOT USER:');
       console.log('Username: root');
-      console.log('Password: root123456');
+      console.log(process.env.ROOT_INITIAL_PASSWORD
+        ? 'Password: (value of ROOT_INITIAL_PASSWORD)'
+        : `Password: ${initialPassword}`);
+      console.log('This password is shown only once. Log in and change it now.');
       console.log('--------------------------------------------------');
     }
 
