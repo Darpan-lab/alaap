@@ -48,13 +48,23 @@ const userSchema = new mongoose.Schema({
   externalVideosUploadEnabled: {
     type: Boolean,
     default: true
+  },
+  ytdlpCookies: {
+    type: String,
+    default: '',
+    select: false
+  },
+  ytdlpCookiesUpdatedAt: {
+    type: Date,
+    default: null
   }
 }, { timestamps: true });
 
-// Prevent sending password back in JSON responses
+// Prevent sending password or private yt-dlp cookies back in JSON responses
 userSchema.set('toJSON', {
   transform: (document, returnedObject) => {
     delete returnedObject.password;
+    delete returnedObject.ytdlpCookies;
   }
 });
 

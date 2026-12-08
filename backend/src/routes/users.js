@@ -1,9 +1,21 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
+import multer from 'multer';
 import User from '../models/User.js';
 import Chat from '../models/Chat.js';
 import { auth } from '../middleware/auth.js';
 import { sanitizeChatForUser } from './chats.js';
+import {
+  normalizeAndValidateCookiesText,
+  summarizeStoredCookies,
+  writeUserCookiesFile,
+  removeUserCookiesFile
+} from '../utils/ytdlpCookies.js';
+
+const cookiesUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 }
+});
 
 const router = express.Router();
 
@@ -236,6 +248,172 @@ router.post('/unblock', auth, async (req, res) => {
   } catch (error) {
     console.error('Unblock User Error:', error);
     res.status(500).json({ error: 'Internal server error while unblocking user.' });
+  }
+});
+
+// GET current user's yt-dlp cookies status (and whether Root fallback cookies exist)
+router.get('/cookies', auth, async (req, res) => {
+  try {
+    const [dbUser, rootWithCookies] = await Promise.all([
+      User.findById(req.user._id).select('+ytdlpCookies ytdlpCookiesUpdatedAt role').lean(),
+      User.exists({ role: 'Root', ytdlpCookies: { $exists: true, $ne: '' } })
+    ]);
+
+    if (!dbUser) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const summary = summarizeStoredCookies(dbUser.ytdlpCookies || '');
+    res.json({
+      success: true,
+      hasCookies: summary.hasCookies,
+      cookieCount: summary.cookieCount,
+      domains: summary.domains,
+      updatedAt: summary.hasCookies ? dbUser.ytdlpCookiesUpdatedAt : null,
+      rootFallbackAvailable: Boolean(rootWithCookies)
+    });
+  } catch (error) {
+    console.error('Get User yt-dlp Cookies Error:', error);
+    res.status(500).json({ error: 'Failed to read yt-dlp cookies status.' });
+  }
+});
+
+// Save yt-dlp cookies via pasted text
+router.put('/cookies', auth, async (req, res) => {
+  try {
+    const { cookiesText } = req.body || {};
+    const validation = normalizeAndValidateCookiesText(cookiesText);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error });
+    }
+
+    const now = new Date();
+    const user = await User.findByIdAndUpdate(
+      req.user._id,
+      {
+        $set: {
+          ytdlpCookies: validation.normalized,
+          ytdlpCookiesUpdatedAt: now
+        }
+      },
+      { new: true }
+    );
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    await writeUserCookiesFile(user._id, validation.normalized);
+
+    if (user.role === 'Root' && req.io) {
+      req.io.emit('root_cookies_status_updated', { rootFallbackAvailable: true });
+    }
+
+    res.json({
+      success: true,
+      message: 'Cookies saved for yt-dlp.',
+      hasCookies: true,
+      cookieCount: validation.cookieCount,
+      domains: validation.domains,
+      updatedAt: now
+    });
+  } catch (error) {
+    console.error('Save User yt-dlp Cookies Error:', error);
+    res.status(500).json({ error: 'Failed to save yt-dlp cookies.' });
+  }
+});
+
+// Save yt-dlp cookies via uploaded .txt file
+router.post('/cookies/upload', auth, (req, res) => {
+  cookiesUpload.single('file')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      return res.status(400).json({ error: uploadErr.message || 'Cookies file upload failed.' });
+    }
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ error: 'No cookies .txt file provided.' });
+    }
+
+    try {
+      const rawText = req.file.buffer.toString('utf8');
+      const validation = normalizeAndValidateCookiesText(rawText);
+      if (!validation.ok) {
+        return res.status(400).json({ error: validation.error });
+      }
+
+      const now = new Date();
+      const user = await User.findByIdAndUpdate(
+        req.user._id,
+        {
+          $set: {
+            ytdlpCookies: validation.normalized,
+            ytdlpCookiesUpdatedAt: now
+          }
+        },
+        { new: true }
+      );
+
+      if (!user) {
+        return res.status(404).json({ error: 'User not found.' });
+      }
+
+      await writeUserCookiesFile(user._id, validation.normalized);
+
+      if (user.role === 'Root' && req.io) {
+        req.io.emit('root_cookies_status_updated', { rootFallbackAvailable: true });
+      }
+
+      res.json({
+        success: true,
+        message: `Uploaded "${req.file.originalname}" for yt-dlp.`,
+        hasCookies: true,
+        cookieCount: validation.cookieCount,
+        domains: validation.domains,
+        updatedAt: now
+      });
+    } catch (error) {
+      console.error('Upload User yt-dlp Cookies Error:', error);
+      res.status(500).json({ error: 'Failed to save uploaded yt-dlp cookies file.' });
+    }
+  });
+});
+
+// Remove current user's yt-dlp cookies
+router.delete('/cookies', auth, async (req, res) => {
+  try {
+    const user = await User.findByIdAndUpdate(
+      req.user._id,
+      {
+        $set: {
+          ytdlpCookies: '',
+          ytdlpCookiesUpdatedAt: null
+        }
+      },
+      { new: true }
+    );
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    await removeUserCookiesFile(user._id);
+
+    const rootWithCookies = await User.exists({ role: 'Root', ytdlpCookies: { $exists: true, $ne: '' } });
+    if (user.role === 'Root' && req.io) {
+      req.io.emit('root_cookies_status_updated', { rootFallbackAvailable: Boolean(rootWithCookies) });
+    }
+
+    res.json({
+      success: true,
+      message: 'Your yt-dlp cookies have been removed.',
+      hasCookies: false,
+      cookieCount: 0,
+      domains: [],
+      updatedAt: null,
+      rootFallbackAvailable: Boolean(rootWithCookies)
+    });
+  } catch (error) {
+    console.error('Delete User yt-dlp Cookies Error:', error);
+    res.status(500).json({ error: 'Failed to remove yt-dlp cookies.' });
   }
 });
 

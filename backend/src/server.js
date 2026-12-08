@@ -32,6 +32,11 @@ import { probeMediaDuration, ensureMp4FastStart } from './utils/mediaProbe.js';
 import bcrypt from 'bcryptjs';
 
 import { getYtdlpBinary, getYtdlpTitleArgs, getYtdlpDownloadArgs } from './config/ytdlpConfig.js';
+import {
+  resolveCookiesChainForUser,
+  createTempCookiesRunFile,
+  cleanupTempCookiesRunFile
+} from './utils/ytdlpCookies.js';
 import { assertSecurityConfig, getAllowedOrigins, escapeRegExp } from './config/security.js';
 import { mediaAuth, verifySessionToken } from './middleware/auth.js';
 
@@ -105,43 +110,80 @@ function isYouTubeUrl(url) {
   );
 }
 
-function getVideoTitle(url) {
+function runYtdlpTitleAttempt(url, cookiesFilePath = null) {
   return new Promise((resolve) => {
-    let defaultTitle = 'Video';
-    try {
-      if (url.includes('http')) {
-        const parsed = new URL(url);
-        const filename = path.basename(parsed.pathname);
-        if (filename && filename.includes('.')) {
-          defaultTitle = filename;
-        }
-      } else {
-        defaultTitle = url;
-      }
-    } catch (e) {}
-
     const binary = getYtdlpBinary();
-    const args = getYtdlpTitleArgs(url);
+    const args = getYtdlpTitleArgs(url, { cookiesFilePath });
 
     const child = spawn(binary, args);
     let title = '';
-    
+    let settled = false;
+
+    const finish = (code, out) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, title: out.trim() });
+    };
+
     const timeout = setTimeout(() => {
       try {
         child.kill();
       } catch (e) {}
-      resolve(defaultTitle);
-    }, 5000);
+      finish(-1, '');
+    }, 6000);
 
     child.stdout.on('data', (data) => {
       title += data.toString();
     });
 
-    child.on('close', () => {
+    child.on('error', () => {
       clearTimeout(timeout);
-      resolve(title.trim() || defaultTitle);
+      finish(-1, '');
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timeout);
+      finish(code ?? -1, title);
     });
   });
+}
+
+async function getVideoTitle(url, userId = null) {
+  let defaultTitle = 'Video';
+  try {
+    if (url.includes('http')) {
+      const parsed = new URL(url);
+      const filename = path.basename(parsed.pathname);
+      if (filename && filename.includes('.')) {
+        defaultTitle = filename;
+      }
+    } else {
+      defaultTitle = url;
+    }
+  } catch (e) {}
+
+  const candidates = await resolveCookiesChainForUser(userId);
+  const attempts = candidates.length > 0 ? candidates : [{ source: 'none', ownerId: null, cookiesText: null }];
+
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    let tempCookiesPath = null;
+    try {
+      if (attempt.cookiesText) {
+        tempCookiesPath = await createTempCookiesRunFile(attempt.ownerId, attempt.cookiesText);
+      }
+      const { code, title } = await runYtdlpTitleAttempt(url, tempCookiesPath);
+      if (code === 0 && isValidTitle(title, url)) {
+        return title;
+      }
+    } catch (e) {
+      // Fall through to next cookies candidate (e.g. Root fallback)
+    } finally {
+      await cleanupTempCookiesRunFile(tempCookiesPath);
+    }
+  }
+
+  return defaultTitle;
 }
 
 function isValidTitle(title, inputUrl = '') {
@@ -153,7 +195,7 @@ function isValidTitle(title, inputUrl = '') {
   return true;
 }
 
-async function findOrFetchVideoTitle(videoInput, videoKey) {
+async function findOrFetchVideoTitle(videoInput, videoKey, userId = null) {
   if (!videoKey) {
     videoKey = getVideoKey(videoInput);
   }
@@ -201,7 +243,7 @@ async function findOrFetchVideoTitle(videoInput, videoKey) {
   console.log(`[Title Lookup] Title not found in DB for key ${videoKey}. Fetching via yt-dlp fallback...`);
   try {
     const downloadUrl = getDownloadUrl(videoInput);
-    const fetchedTitle = await getVideoTitle(downloadUrl);
+    const fetchedTitle = await getVideoTitle(downloadUrl, userId);
     if (isValidTitle(fetchedTitle, videoInput)) {
       console.log(`[Title Lookup] Successfully fetched title via yt-dlp: "${fetchedTitle}" for key ${videoKey}`);
       
@@ -684,7 +726,7 @@ async function updateChatAndBroadcastCompleted(chatId, videoId, videoKey, io, us
     }
 
     if (!isValidTitle(videoTitle, videoId)) {
-      videoTitle = await findOrFetchVideoTitle(videoId, videoKey);
+      videoTitle = await findOrFetchVideoTitle(videoId, videoKey, userId);
     }
     
     const localUrl = `/uploads/syncplay/${videoKey}.mp4`;
@@ -779,7 +821,7 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
   const outputFilePath = path.join(syncPlayDir, `${videoKey}.mp4`);
   
   if (fs.existsSync(outputFilePath)) {
-    findOrFetchVideoTitle(inputUrl, videoKey).then(resolvedTitle => {
+    findOrFetchVideoTitle(inputUrl, videoKey, userId).then(resolvedTitle => {
       updateChatAndBroadcastCompleted(chatId, inputUrl, videoKey, io, userId, username, resolvedTitle);
     }).catch(() => {
       updateChatAndBroadcastCompleted(chatId, inputUrl, videoKey, io, userId, username, 'Video');
@@ -836,13 +878,22 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
   });
   
   const binary = getYtdlpBinary();
-  const args = getYtdlpDownloadArgs(downloadUrl, outputFilePath);
-  
-  console.log(`Spawning ${binary} with args: ${args.join(' ')}`);
-  
-  const child = spawn(binary, args);
-  let buffer = '';
-  
+
+  const cleanupPartialDownloadFiles = async () => {
+    const candidates = [
+      outputFilePath,
+      `${outputFilePath}.part`,
+      `${outputFilePath}.ytdl`,
+      outputFilePath.replace(/\.[a-zA-Z0-9]+$/, '') + '.info.json',
+      outputFilePath + '.info.json'
+    ];
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p)) await fs.promises.unlink(p);
+      } catch {}
+    }
+  };
+
   const parseLineAndEmit = (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -907,34 +958,120 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
     });
   };
 
-  child.stdout.on('data', (chunk) => {
-    buffer += chunk.toString();
-    const lines = buffer.split(/[\r\n]+/);
-    buffer = lines.pop();
-    
-    for (const line of lines) {
-      parseLineAndEmit(line);
+  const runSingleDownloadAttempt = (cookiesFilePath, cookieSourceLabel) => {
+    return new Promise((resolve) => {
+      const args = getYtdlpDownloadArgs(downloadUrl, outputFilePath, { cookiesFilePath });
+      const redactedArgs = args.map((a, idx) => (idx > 0 && args[idx - 1] === '--cookies' ? `<${cookieSourceLabel}-cookies.txt>` : a));
+      console.log(`Spawning ${binary} [${cookieSourceLabel} cookies] with args: ${redactedArgs.join(' ')}`);
+
+      const child = spawn(binary, args);
+      let buffer = '';
+      let lastErrLine = '';
+
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk.toString();
+        const lines = buffer.split(/[\r\n]+/);
+        buffer = lines.pop();
+        for (const line of lines) {
+          parseLineAndEmit(line);
+        }
+      });
+
+      child.stderr.on('data', (data) => {
+        const errText = data.toString();
+        console.error(`yt-dlp stderr [${videoKey} / ${cookieSourceLabel}]:`, errText);
+        const errLines = errText.split(/[\r\n]+/);
+        for (const eline of errLines) {
+          const t = eline.trim();
+          if (t) {
+            if (/ERROR:/i.test(t)) lastErrLine = t.replace(/^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/i, '').trim();
+            parseLineAndEmit(t);
+          }
+        }
+      });
+
+      child.on('error', (spawnErr) => {
+        console.error(`yt-dlp spawn error [${videoKey}]:`, spawnErr);
+        resolve({ code: -1, lastErrLine: spawnErr.message || 'Failed to launch yt-dlp' });
+      });
+
+      child.on('close', (code) => {
+        resolve({ code: code ?? -1, lastErrLine });
+      });
+    });
+  };
+
+  (async () => {
+    const candidates = await resolveCookiesChainForUser(userId);
+    const attempts = candidates.length > 0
+      ? candidates
+      : [{ source: 'none', ownerId: null, cookiesText: null }];
+
+    let finalCode = -1;
+    let finalErrMsg = '';
+    let succeeded = false;
+
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      let tempCookiesPath = null;
+
+      if (i > 0) {
+        // User's personal cookies failed -> clean partial files and retry automatically with Root cookies
+        await cleanupPartialDownloadFiles();
+        downloadInfo.progress = 0;
+        downloadInfo.stage = 'metadata';
+        downloadInfo.stageName = 'User cookies failed — retrying with Root cookies...';
+        downloadInfo.speed = '';
+        downloadInfo.eta = '';
+        downloadInfo.lastEmittedStage = '';
+        downloadInfo.lastEmitMs = 0;
+        broadcastToChats(downloadInfo.chatIds, io, 'sync_play_download_progress', {
+          status: 'downloading',
+          progress: 0,
+          stage: 'metadata',
+          stageName: downloadInfo.stageName,
+          speed: '',
+          eta: '',
+          downloadedSize: '',
+          totalSize: '',
+          downloadingBy: downloadInfo.username || username
+        });
+      }
+
+      try {
+        if (attempt.cookiesText) {
+          tempCookiesPath = await createTempCookiesRunFile(attempt.ownerId, attempt.cookiesText);
+        }
+        const { code, lastErrLine } = await runSingleDownloadAttempt(tempCookiesPath, attempt.source);
+        finalCode = code;
+        if (lastErrLine) finalErrMsg = lastErrLine;
+
+        const fileExistsAndValid = fs.existsSync(outputFilePath) && (await fs.promises.stat(outputFilePath).then(s => s.size > 1024).catch(() => false));
+        if (code === 0 && fileExistsAndValid) {
+          succeeded = true;
+          break;
+        }
+        // Only accept non-zero exit code with existing file on the LAST attempt (e.g. minor post-warning)
+        if (i === attempts.length - 1 && fileExistsAndValid) {
+          succeeded = true;
+          break;
+        }
+        if (i + 1 < attempts.length) {
+          console.warn(`[yt-dlp] Attempt ${i + 1} (${attempt.source} cookies) failed with code ${code}. Retrying with ${attempts[i + 1].source} cookies...`);
+        }
+      } finally {
+        await cleanupTempCookiesRunFile(tempCookiesPath);
+      }
     }
-  });
-  
-  child.stderr.on('data', (data) => {
-    const errText = data.toString();
-    console.error(`yt-dlp stderr [${videoKey}]:`, errText);
-    const errLines = errText.split(/[\r\n]+/);
-    for (const eline of errLines) {
-      if (eline.trim()) parseLineAndEmit(eline);
-    }
-  });
-  
-  child.on('close', async (code) => {
+
     activeDownloads.delete(videoKey);
-    
+
     let resolvedTitle = 'Video';
     const infoJsonPaths = [
       outputFilePath.replace(/\.[a-zA-Z0-9]+$/, '') + '.info.json',
       outputFilePath + '.info.json'
     ];
-    
+
     for (const infoJsonPath of infoJsonPaths) {
       if (fs.existsSync(infoJsonPath)) {
         try {
@@ -950,38 +1087,30 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
         }
       }
     }
-    
-    if (code === 0 && fs.existsSync(outputFilePath)) {
+
+    if (succeeded && fs.existsSync(outputFilePath)) {
       console.log(`yt-dlp download completed successfully for key ${videoKey}`);
       for (const cid of downloadInfo.chatIds) {
         const reqInfo = downloadInfo.requesters?.get(String(cid)) || { userId, username };
         await updateChatAndBroadcastCompleted(cid, inputUrl, videoKey, io, reqInfo.userId, reqInfo.username, resolvedTitle);
       }
     } else {
-      console.error(`yt-dlp download failed with exit code ${code} for key ${videoKey}`);
-      
-      if (fs.existsSync(outputFilePath)) {
-        console.log(`File exists despite exit code. Marking as completed.`);
-        for (const cid of downloadInfo.chatIds) {
-          const reqInfo = downloadInfo.requesters?.get(String(cid)) || { userId, username };
-          await updateChatAndBroadcastCompleted(cid, inputUrl, videoKey, io, reqInfo.userId, reqInfo.username, resolvedTitle);
-        }
-        return;
-      }
-      
+      console.error(`yt-dlp download failed with exit code ${finalCode} for key ${videoKey}`);
+      const friendlyError = finalErrMsg || `Download failed with exit code ${finalCode}`;
+
       broadcastToChats(downloadInfo.chatIds, io, 'sync_play_download_progress', {
         status: 'failed',
         progress: 0,
-        error: `Download failed with exit code ${code}`
+        error: friendlyError
       });
-      
+
       for (const cid of downloadInfo.chatIds) {
         try {
           const failedSession = syncPlaySessions.get(String(cid));
           if (failedSession) {
             failedSession.downloadStatus = 'failed';
             failedSession.downloadProgress = 0;
-            failedSession.downloadError = `Download failed with code ${code}`;
+            failedSession.downloadError = friendlyError;
           }
           const chat = await Chat.findById(cid);
           if (chat) {
@@ -989,7 +1118,7 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
               ...chat.syncPlay,
               downloadStatus: 'failed',
               downloadProgress: 0,
-              downloadError: `Download failed with code ${code}`
+              downloadError: friendlyError
             };
             await chat.save();
           }
@@ -998,6 +1127,9 @@ function startVideoDownload(chatId, inputUrl, io, userId, username) {
         }
       }
     }
+  })().catch((err) => {
+    activeDownloads.delete(videoKey);
+    console.error(`[yt-dlp] Unexpected download runner error for ${videoKey}:`, err);
   });
 }
 
@@ -1889,7 +2021,7 @@ io.on('connection', async (socket) => {
         const alreadyExists = fs.existsSync(outputFilePath);
 
         if (alreadyExists) {
-          const title = await findOrFetchVideoTitle(targetVideoId, videoKey);
+          const title = await findOrFetchVideoTitle(targetVideoId, videoKey, userId);
           await updateChatAndBroadcastCompleted(key, targetVideoId, videoKey, io, userId, socket.user.username, title);
           return;
         } else {

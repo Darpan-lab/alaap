@@ -5,7 +5,7 @@ import {
   Settings, Shield, Trash2, Key, FileText, Download, Users, X, 
   Loader2, Upload, UploadCloud, Check, CheckCheck, Lock, ToggleLeft, ToggleRight, Sparkles, ChevronRight, Edit, ArrowLeft, ArrowRight, ArrowLeftRight,
   Smile, Mic, MicOff, Play, Pause, CornerUpLeft, Ban, Unlock, MoreVertical, Tv, Eye, EyeOff, UserMinus, PanelLeftClose, PanelLeftOpen, Info,
-  Volume2, Volume1, VolumeX, Maximize, Minimize, RefreshCw, History, ScreenShare, Bell, BellOff, Phone, Menu, Folder, Film, FileCode, Copy
+  Volume2, Volume1, VolumeX, Maximize, Minimize, RefreshCw, History, ScreenShare, Bell, BellOff, Phone, Menu, Folder, Film, FileCode, Copy, Camera
 } from 'lucide-react';
 import { API_BASE_URL, SOCKET_URL } from './config';
 import { formatBDMessageTime, formatBDTimeOnly } from './utils/dateUtils';
@@ -18,7 +18,7 @@ import { YtdlpConfigEditor } from './components/Admin/YtdlpConfigEditor';
 import { AlaapLogo } from './components/Brand/AlaapLogo';
 import './App.css';
 
-const APP_VERSION = '1.1.104';
+const APP_VERSION = '1.1.111';
 
 const EMOJI_CATEGORIES = [
   {
@@ -11804,7 +11804,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
             )}
           </div>
 
-          {/* SyncPlay Media Sources Controls (above Jellyfin Server Integration) */}
+          {/* SyncPlay Media Sources & Jellyfin Server Integration (Unified Section Box) */}
           <div className="admin-card glass-panel config-card">
             <h3>SyncPlay Media Sources</h3>
 
@@ -11835,37 +11835,34 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                 {settings.serverFolderEnabled !== false ? <ToggleRight size={38} className="toggle-on" /> : <ToggleLeft size={38} className="toggle-off" />}
               </button>
             </div>
-          </div>
 
-          {/* Jellyfin Integration Config */}
-          <div className="admin-card glass-panel config-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <JellyfinLogo size={22} />
-                <h3 style={{ margin: 0 }}>Jellyfin Server Integration</h3>
+            <div className="border-t pt-4 mt-4" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="toggle-setting-row">
+                <div className="setting-details">
+                  <h4 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <JellyfinLogo size={20} />
+                    <span>Jellyfin Server Integration</span>
+                  </h4>
+                  <p>Configure your self-hosted Jellyfin media server and enable or disable the feature globally across Alaap.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleGlobalJellyfin}
+                  className={`toggle-btn ${adminJellyfinEnabledInput ? 'active' : ''}`}
+                  title={adminJellyfinEnabledInput ? 'Disable Jellyfin Globally' : 'Enable Jellyfin Globally'}
+                >
+                  {adminJellyfinEnabledInput ? (
+                    <ToggleRight size={38} className="toggle-on" />
+                  ) : (
+                    <ToggleLeft size={38} className="toggle-off" />
+                  )}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleToggleGlobalJellyfin}
-                className={`toggle-btn ${adminJellyfinEnabledInput ? 'active' : ''}`}
-                title={adminJellyfinEnabledInput ? 'Disable Jellyfin Globally' : 'Enable Jellyfin Globally'}
-                style={{ padding: 0 }}
-              >
-                {adminJellyfinEnabledInput ? (
-                  <ToggleRight size={32} className="toggle-on" />
-                ) : (
-                  <ToggleLeft size={32} className="toggle-off" />
-                )}
-              </button>
-            </div>
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
-              Configure your self-hosted Jellyfin media server and enable or disable the feature globally across Alaap.
-            </p>
 
-            {adminJellyfinSaveSuccess && <div className="admin-alert success">{adminJellyfinSaveSuccess}</div>}
-            {adminJellyfinSaveError && <div className="admin-alert error">{adminJellyfinSaveError}</div>}
+              {adminJellyfinSaveSuccess && <div className="admin-alert success">{adminJellyfinSaveSuccess}</div>}
+              {adminJellyfinSaveError && <div className="admin-alert error">{adminJellyfinSaveError}</div>}
 
-            <form onSubmit={handleSaveAdminJellyfinConfig} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <form onSubmit={handleSaveAdminJellyfinConfig} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div className="form-group" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <label style={{ fontSize: '12px', fontWeight: '600', color: 'var(--text-secondary)' }}>
                   Jellyfin Server Address (URL)
@@ -11923,6 +11920,7 @@ function AdminDashboard({ token, user, onClose, showConfirm, showAlert, onOpenCh
                 </button>
               </div>
             </form>
+            </div>
           </div>
 
           {/* Quick Create User Form */}
@@ -12623,7 +12621,180 @@ function SettingsCenter({
   const [profileError, setProfileError] = useState('');
   const [profileSuccess, setProfileSuccess] = useState('');
   const [uploadingProfilePic, setUploadingProfilePic] = useState(false);
+  const [showMobilePhotoSheet, setShowMobilePhotoSheet] = useState(false);
+  const [showProfilePhotoPreview, setShowProfilePhotoPreview] = useState(false);
   const profilePicFileInputRef = useRef(null);
+
+  const handleProfileAvatarClick = () => {
+    if (uploadingProfilePic) return;
+    const isMobileDevice =
+      window.matchMedia('(max-width: 768px)').matches ||
+      window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    if (isMobileDevice) {
+      setShowMobilePhotoSheet(true);
+    } else {
+      profilePicFileInputRef.current?.click();
+    }
+  };
+
+  // Per-user yt-dlp Cookies state
+  const [cookiesStatus, setCookiesStatus] = useState({
+    loading: true,
+    hasCookies: false,
+    cookieCount: 0,
+    domains: [],
+    updatedAt: null,
+    rootFallbackAvailable: false
+  });
+  const [cookiesTextInput, setCookiesTextInput] = useState('');
+  const [cookiesSaving, setCookiesSaving] = useState(false);
+  const [cookiesUploading, setCookiesUploading] = useState(false);
+  const [cookiesRemoving, setCookiesRemoving] = useState(false);
+  const [cookiesError, setCookiesError] = useState('');
+  const [cookiesSuccess, setCookiesSuccess] = useState('');
+  const cookiesFileInputRef = useRef(null);
+
+  const isRootAccount = user?.role === 'Root' || (user?.isAdmin && user?.role !== 'Regular');
+
+  const fetchCookiesStatus = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/users/cookies`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCookiesStatus({
+          loading: false,
+          hasCookies: Boolean(data.hasCookies),
+          cookieCount: data.cookieCount || 0,
+          domains: Array.isArray(data.domains) ? data.domains : [],
+          updatedAt: data.updatedAt || null,
+          rootFallbackAvailable: Boolean(data.rootFallbackAvailable)
+        });
+      } else {
+        setCookiesStatus(prev => ({ ...prev, loading: false }));
+      }
+    } catch {
+      setCookiesStatus(prev => ({ ...prev, loading: false }));
+    }
+  };
+
+  useEffect(() => {
+    fetchCookiesStatus();
+  }, [token]);
+
+  const handleSavePastedCookies = async (e) => {
+    e?.preventDefault();
+    setCookiesError('');
+    setCookiesSuccess('');
+    if (!cookiesTextInput.trim()) {
+      setCookiesError('Please paste Netscape cookies.txt content first, or upload a .txt file.');
+      return;
+    }
+    setCookiesSaving(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/users/cookies`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ cookiesText: cookiesTextInput })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCookiesTextInput('');
+        setCookiesSuccess(data.message || 'Cookies saved successfully.');
+        setCookiesStatus(prev => ({
+          ...prev,
+          loading: false,
+          hasCookies: true,
+          cookieCount: data.cookieCount || 0,
+          domains: Array.isArray(data.domains) ? data.domains : [],
+          updatedAt: data.updatedAt || new Date().toISOString(),
+          rootFallbackAvailable: isRootAccount ? true : prev.rootFallbackAvailable
+        }));
+      } else {
+        setCookiesError(data.error || 'Failed to save cookies.');
+      }
+    } catch {
+      setCookiesError('Network error while saving cookies.');
+    } finally {
+      setCookiesSaving(false);
+    }
+  };
+
+  const handleCookiesFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+
+    setCookiesError('');
+    setCookiesSuccess('');
+    setCookiesUploading(true);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const res = await fetch(`${API_BASE_URL}/users/cookies/upload`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` },
+        body: formData
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCookiesTextInput('');
+        setCookiesSuccess(data.message || 'Cookies file uploaded successfully.');
+        setCookiesStatus(prev => ({
+          ...prev,
+          loading: false,
+          hasCookies: true,
+          cookieCount: data.cookieCount || 0,
+          domains: Array.isArray(data.domains) ? data.domains : [],
+          updatedAt: data.updatedAt || new Date().toISOString(),
+          rootFallbackAvailable: isRootAccount ? true : prev.rootFallbackAvailable
+        }));
+      } else {
+        setCookiesError(data.error || 'Failed to upload cookies file.');
+      }
+    } catch {
+      setCookiesError('Network error while uploading cookies file.');
+    } finally {
+      setCookiesUploading(false);
+    }
+  };
+
+  const handleRemoveCookies = async () => {
+    setCookiesError('');
+    setCookiesSuccess('');
+    setCookiesRemoving(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/users/cookies`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCookiesSuccess(data.message || 'Cookies removed.');
+        setCookiesStatus(prev => ({
+          ...prev,
+          hasCookies: false,
+          cookieCount: 0,
+          domains: [],
+          updatedAt: null,
+          rootFallbackAvailable: Boolean(data.rootFallbackAvailable)
+        }));
+      } else {
+        setCookiesError(data.error || 'Failed to remove cookies.');
+      }
+    } catch {
+      setCookiesError('Network error while removing cookies.');
+    } finally {
+      setCookiesRemoving(false);
+    }
+  };
 
   const handleProfilePicUpload = async (e) => {
     const file = e.target.files[0];
@@ -12725,59 +12896,85 @@ function SettingsCenter({
             {profileError && <div className="admin-alert error" style={{ marginBottom: '15px' }}>{profileError}</div>}
             {profileSuccess && <div className="admin-alert success" style={{ marginBottom: '15px' }}>{profileSuccess}</div>}
 
-            {/* Profile Pic Upload Section */}
-            <div className="profile-upload-section">
-              <div className="avatar settings-avatar">
-                {profilePicUrl ? (
-                  <img src={profilePicUrl} alt="Profile Preview" />
-                ) : (
-                  user?.username?.substring(0, 2).toUpperCase()
-                )}
+            <div className="profile-settings-layout">
+              {/* Profile Pic Upload Section */}
+              <div className="profile-upload-section">
+                <div
+                  className={`settings-avatar-trigger ${uploadingProfilePic ? 'is-uploading' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Change profile photo"
+                  onClick={handleProfileAvatarClick}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleProfileAvatarClick();
+                    }
+                  }}
+                >
+                  <div className="avatar settings-avatar">
+                    {profilePicUrl ? (
+                      <img src={profilePicUrl} alt="Profile Preview" />
+                    ) : (
+                      user?.username?.substring(0, 2).toUpperCase()
+                    )}
+                    <div className="settings-avatar-hover-overlay">
+                      {uploadingProfilePic ? (
+                        <>
+                          <Loader2 size={22} className="animate-spin" />
+                          <span>Uploading...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Camera size={22} />
+                          <span>Change Photo</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <span className="settings-avatar-mobile-badge" aria-hidden="true">
+                    {uploadingProfilePic ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
+                  </span>
+                </div>
+                <input
+                  type="file"
+                  ref={profilePicFileInputRef}
+                  style={{ display: 'none' }}
+                  onChange={handleProfilePicUpload}
+                  accept="image/*"
+                />
               </div>
-              <input 
-                type="file" 
-                ref={profilePicFileInputRef} 
-                style={{ display: 'none' }} 
-                onChange={handleProfilePicUpload} 
-                accept="image/*"
-              />
-              <button 
-                type="button" 
-                className="btn btn-secondary btn-sm" 
-                onClick={() => profilePicFileInputRef.current?.click()}
-                disabled={uploadingProfilePic}
-                style={{ marginTop: '12px' }}
-              >
-                {uploadingProfilePic ? 'Uploading...' : 'Change Profile Picture'}
-              </button>
-            </div>
 
-            <div className="form-group" style={{ marginTop: '15px' }}>
-              <label>Username</label>
-              <input 
-                type="text" 
-                className="input-field" 
-                value={profileUsername}
-                onChange={(e) => setProfileUsername(e.target.value)}
-                required
-              />
-            </div>
+              {/* Username & Password Fields */}
+              <div className="profile-fields-section">
+                <div className="form-group">
+                  <label>Username</label>
+                  <input
+                    type="text"
+                    className="input-field"
+                    value={profileUsername}
+                    onChange={(e) => setProfileUsername(e.target.value)}
+                    required
+                  />
+                </div>
 
-            <div className="form-group" style={{ marginTop: '15px' }}>
-              <label>New Password (leave blank to keep current)</label>
-              <input 
-                type="password" 
-                placeholder="Enter new password..." 
-                className="input-field" 
-                value={profilePassword}
-                onChange={(e) => setProfilePassword(e.target.value)}
-              />
-            </div>
+                <div className="form-group">
+                  <label>New Password (leave blank to keep current)</label>
+                  <input
+                    type="password"
+                    placeholder="Enter new password..."
+                    className="input-field"
+                    value={profilePassword}
+                    onChange={(e) => setProfilePassword(e.target.value)}
+                  />
+                </div>
 
-            <div className="settings-footer">
-              <button type="submit" className="btn btn-primary" disabled={uploadingProfilePic}>
-                Save Settings
-              </button>
+                <div className="settings-footer">
+                  <button type="submit" className="btn btn-primary" disabled={uploadingProfilePic}>
+                    Save Settings
+                  </button>
+                </div>
+              </div>
             </div>
           </form>
         </div>
@@ -12815,6 +13012,210 @@ function SettingsCenter({
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        {/* yt-dlp Cookies Card (Every User) */}
+        <div className="settings-center-card glass-panel animate-fade-in">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0, borderBottom: 'none', paddingBottom: 0 }}>yt-dlp Cookies</h3>
+            {!cookiesStatus.loading && (
+              <span
+                style={{
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  background: cookiesStatus.hasCookies
+                    ? 'rgba(76, 195, 138, 0.16)'
+                    : cookiesStatus.rootFallbackAvailable
+                      ? 'var(--primary-soft)'
+                      : 'rgba(255, 255, 255, 0.06)',
+                  color: cookiesStatus.hasCookies
+                    ? 'var(--accent-emerald)'
+                    : cookiesStatus.rootFallbackAvailable
+                      ? 'var(--primary-light)'
+                      : 'var(--text-muted)',
+                  border: cookiesStatus.hasCookies
+                    ? '1px solid rgba(76, 195, 138, 0.35)'
+                    : '1px solid var(--glass-border)'
+                }}
+              >
+                {cookiesStatus.hasCookies
+                  ? 'Active'
+                  : !isRootAccount && cookiesStatus.rootFallbackAvailable
+                    ? 'Using Root Cookies'
+                    : 'Not Set'}
+              </span>
+            )}
+          </div>
+
+          <p>
+            {isRootAccount
+              ? 'Paste Netscape cookies.txt content or upload a .txt file for yt-dlp video downloads. As Root, your cookies are also used automatically whenever another user has not set cookies or their cookies fail.'
+              : 'Paste Netscape cookies.txt content or upload a .txt file so SyncPlay uses your own cookies when you download videos. If not set or if your cookies fail, Root cookies are used automatically.'}
+          </p>
+
+          {/* Step-by-step Instructions with Chrome Web Store Link */}
+          <div
+            style={{
+              padding: '12px 14px',
+              background: 'rgba(0, 0, 0, 0.22)',
+              border: '1px solid var(--glass-border)',
+              borderRadius: 'var(--radius-md)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Info size={15} style={{ color: 'var(--primary-light)', flexShrink: 0 }} />
+              <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                How to extract cookies
+              </span>
+            </div>
+            <ol
+              style={{
+                margin: 0,
+                paddingLeft: '18px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                fontSize: '0.79rem',
+                color: 'var(--text-secondary)',
+                lineHeight: 1.5
+              }}
+            >
+              <li>
+                Install{' '}
+                <a
+                  href="https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: 'var(--primary-light)', fontWeight: 600, textDecoration: 'underline' }}
+                >
+                  Get cookies.txt LOCALLY
+                </a>{' '}
+                from the Chrome Web Store in Chrome, Brave, or Edge.
+              </li>
+              <li>
+                Open <strong>youtube.com</strong> and sign in to your account (tip: using a fresh Incognito/Private window keeps exported cookies from expiring early).
+              </li>
+              <li>
+                Click the <strong>Get cookies.txt LOCALLY</strong> extension icon on the YouTube tab, ensure format is set to <strong>Netscape</strong>, and click <strong>Copy</strong> or <strong>Export</strong>.
+              </li>
+              <li>
+                Paste the copied text below and click <strong>Save Cookies</strong>, or click <strong>Upload .txt File</strong> to upload the exported <code>.txt</code> file.
+              </li>
+            </ol>
+          </div>
+
+          {cookiesError && (
+            <div className="admin-alert error" style={{ margin: 0 }}>
+              {cookiesError}
+            </div>
+          )}
+          {cookiesSuccess && (
+            <div className="admin-alert success" style={{ margin: 0 }}>
+              {cookiesSuccess}
+            </div>
+          )}
+
+          {cookiesStatus.hasCookies && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+                padding: '10px 12px',
+                background: 'rgba(0, 0, 0, 0.2)',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--glass-border)'
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 }}>
+                <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                  Personal Cookies Configured
+                </span>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                  {cookiesStatus.domains.length > 0 ? `Domains: ${cookiesStatus.domains.join(', ')}` : 'Netscape format'}
+                  {cookiesStatus.updatedAt ? ` · Updated ${formatBDMessageTime(cookiesStatus.updatedAt)}` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="icon-btn text-danger"
+                onClick={handleRemoveCookies}
+                disabled={cookiesRemoving || cookiesSaving || cookiesUploading}
+                title="Remove Cookies"
+                aria-label="Remove Cookies"
+              >
+                {cookiesRemoving ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+              <label style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-secondary)', margin: 0 }}>
+                {cookiesStatus.hasCookies ? 'Replace Cookies (Paste Text or Upload .txt)' : 'Add Cookies (Paste Text or Upload .txt)'}
+              </label>
+              <div>
+                <input
+                  ref={cookiesFileInputRef}
+                  type="file"
+                  accept=".txt,text/plain"
+                  style={{ display: 'none' }}
+                  onChange={handleCookiesFileUpload}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => cookiesFileInputRef.current?.click()}
+                  disabled={cookiesUploading || cookiesSaving}
+                >
+                  {cookiesUploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                  <span>{cookiesUploading ? 'Uploading...' : 'Upload .txt File'}</span>
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              className="input-field"
+              rows={5}
+              value={cookiesTextInput}
+              onChange={(e) => {
+                setCookiesTextInput(e.target.value);
+                if (cookiesError) setCookiesError('');
+              }}
+              placeholder={'# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\t...'}
+              spellCheck={false}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              style={{
+                width: '100%',
+                resize: 'vertical',
+                minHeight: '110px',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                fontSize: '0.78rem',
+                lineHeight: 1.45
+              }}
+            />
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleSavePastedCookies}
+                disabled={cookiesSaving || cookiesUploading || !cookiesTextInput.trim()}
+              >
+                {cookiesSaving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                <span>{cookiesSaving ? 'Saving...' : 'Save Cookies'}</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -13040,6 +13441,82 @@ function SettingsCenter({
           </div>
         </div>
       </div>
+
+      {/* Mobile Profile Photo Bottom Action Sheet */}
+      {showMobilePhotoSheet && (
+        <div
+          className="profile-photo-sheet-backdrop"
+          onClick={() => setShowMobilePhotoSheet(false)}
+        >
+          <div
+            className="profile-photo-sheet"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Profile photo options"
+          >
+            <div className="profile-photo-sheet-handle" />
+            <div className="profile-photo-sheet-title">Profile Photo</div>
+            <button
+              type="button"
+              className="profile-photo-sheet-option"
+              disabled={!profilePicUrl}
+              onClick={() => {
+                setShowMobilePhotoSheet(false);
+                if (profilePicUrl) setShowProfilePhotoPreview(true);
+              }}
+            >
+              <Eye size={18} />
+              <span>{profilePicUrl ? 'See Photo' : 'No Photo Set'}</span>
+            </button>
+            <button
+              type="button"
+              className="profile-photo-sheet-option"
+              onClick={() => {
+                setShowMobilePhotoSheet(false);
+                profilePicFileInputRef.current?.click();
+              }}
+            >
+              <Upload size={18} />
+              <span>Upload Photo</span>
+            </button>
+            <button
+              type="button"
+              className="profile-photo-sheet-cancel"
+              onClick={() => setShowMobilePhotoSheet(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Profile Photo Fullscreen Preview Modal */}
+      {showProfilePhotoPreview && profilePicUrl && (
+        <div
+          className="modal-overlay lightbox-overlay animate-fade-in"
+          onClick={() => setShowProfilePhotoPreview(false)}
+        >
+          <button
+            type="button"
+            className="icon-btn lightbox-close-btn"
+            onClick={() => setShowProfilePhotoPreview(false)}
+            title="Close preview"
+          >
+            <X size={24} />
+          </button>
+          <div
+            className="lightbox-content-container"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={profilePicUrl}
+              alt="Profile Photo"
+              className="lightbox-image"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

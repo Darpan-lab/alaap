@@ -182,7 +182,7 @@ export function YtdlpConfigEditor({ token, socket }) {
               </span>
             </h3>
             <p className="ytdlp-config-subtitle">
-              Edit backend yt-dlp binary, default download flags, and per-domain rules.
+              Edit backend yt-dlp binary, default download flags, and per-domain rules. Use <code>{'{cookies}'}</code> with <code>--cookies</code> to inject the active user's cookies (falling back to Root cookies).
               {lastModified && (
                 <span className="ytdlp-last-modified">
                   {' '}Last saved: {formatBDMessageTime(lastModified)}

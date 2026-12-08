@@ -1,6 +1,8 @@
 {
   "ytdlpBinary": "yt-dlp",
   "defaultArgs": [
+    "--cookies",
+    "{cookies}",
     "-f",
     "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
     "--remux-video",

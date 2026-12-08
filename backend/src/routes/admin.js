@@ -13,6 +13,7 @@ import { auth, adminAuth } from '../middleware/auth.js';
 import { clearJellyfinCache } from './jellyfin.js';
 import { readRawYtdlpConfig, saveYtdlpConfig, validateYtdlpConfig } from '../config/ytdlpConfig.js';
 import { sanitizeChatForUser, emitSanitizedGroupUpdate } from './chats.js';
+import { removeUserCookiesFile } from '../utils/ytdlpCookies.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -628,7 +629,8 @@ router.delete('/users/:userId', auth, adminAuth, async (req, res) => {
       req.io.to(`user_${userId}`).emit('force_logout', { message: 'Your account has been deleted.' });
     }
 
-    // 6. Delete the user
+    // 6. Delete the user and any private yt-dlp cookies file
+    await removeUserCookiesFile(userId);
     await User.findByIdAndDelete(userId);
 
     res.json({ message: `User "${user.username}" deleted successfully.` });

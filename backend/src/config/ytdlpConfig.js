@@ -13,6 +13,7 @@ const DEFAULT_CONFIG_FILENAME = 'ytdlp-config.json';
 const DEFAULT_CONFIG = {
   ytdlpBinary: 'yt-dlp',
   defaultArgs: [
+    '--cookies', '{cookies}',
     '-f', 'bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b',
     '--remux-video', 'mp4',
     '--write-info-json'
@@ -315,14 +316,68 @@ function parseFormatString(formatStr, replacements) {
   return str.trim().split(/\s+/).filter(Boolean);
 }
 
+function extractCookiesFilePath(options) {
+  if (!options) return null;
+  if (typeof options === 'string') return options.trim() || null;
+  if (typeof options === 'object' && typeof options.cookiesFilePath === 'string') {
+    return options.cookiesFilePath.trim() || null;
+  }
+  return null;
+}
+
+/**
+ * Resolves `--cookies {cookies}` (or injects `--cookies <path>`) when a cookies file path is available,
+ * and cleanly strips unresolved `--cookies {cookies}` placeholders when no cookies are configured.
+ */
+export function applyCookiesArgs(rawArgs, cookiesFilePath) {
+  const result = [];
+  let injected = false;
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const token = rawArgs[i];
+    const nextToken = rawArgs[i + 1];
+
+    if (token === '--cookies' && nextToken === '{cookies}') {
+      if (cookiesFilePath) {
+        result.push('--cookies', cookiesFilePath);
+        injected = true;
+      }
+      i++; // skip '{cookies}'
+      continue;
+    }
+
+    if (typeof token === 'string' && token.includes('{cookies}')) {
+      if (cookiesFilePath) {
+        result.push(token.replaceAll('{cookies}', cookiesFilePath));
+        injected = true;
+      }
+      continue;
+    }
+
+    if (token === '--cookies' && typeof nextToken === 'string') {
+      injected = true;
+    }
+
+    result.push(token);
+  }
+
+  if (cookiesFilePath && !injected) {
+    // Insert `--cookies <path>` right at the start so custom rules without `{cookies}` still receive user/Root cookies
+    return ['--cookies', cookiesFilePath, ...result];
+  }
+
+  return result;
+}
+
 /**
  * Builds complete yt-dlp arguments for fetching video title
  */
-export function getYtdlpTitleArgs(url) {
+export function getYtdlpTitleArgs(url, options = {}) {
   const config = loadYtdlpConfig();
   const matchingRule = getMatchingRule(url, config);
+  const cookiesFilePath = extractCookiesFilePath(options);
 
-  const args = [];
+  const args = ['--cookies', '{cookies}'];
   if (matchingRule) {
     if (matchingRule.titleArgs && Array.isArray(matchingRule.titleArgs)) {
       args.push(...resolveRuleArgs(matchingRule.titleArgs));
@@ -331,16 +386,18 @@ export function getYtdlpTitleArgs(url) {
     }
   }
 
-  args.push('--get-title', url);
-  return args;
+  const resolvedArgs = applyCookiesArgs(args, cookiesFilePath);
+  resolvedArgs.push('--get-title', url);
+  return resolvedArgs;
 }
 
 /**
  * Builds complete yt-dlp arguments for downloading video
  */
-export function getYtdlpDownloadArgs(url, outputFilePath) {
+export function getYtdlpDownloadArgs(url, outputFilePath, options = {}) {
   const config = loadYtdlpConfig();
   const matchingRule = getMatchingRule(url, config);
+  const cookiesFilePath = extractCookiesFilePath(options);
 
   let defaultArgs = (matchingRule && Array.isArray(matchingRule.defaultArgs))
     ? matchingRule.defaultArgs
@@ -355,20 +412,27 @@ export function getYtdlpDownloadArgs(url, outputFilePath) {
     const replacements = {
       default_args: defaultArgs,
       rule_args: resolvedRuleArgs,
+      cookies: cookiesFilePath || '{cookies}',
       output: outputFilePath,
       url: url
     };
 
+    let formattedArgs;
     if (Array.isArray(matchingRule.commandFormat)) {
-      return matchingRule.commandFormat.flatMap(token => {
+      formattedArgs = matchingRule.commandFormat.flatMap(token => {
         if (token === '{default_args}') return defaultArgs;
         if (token === '{rule_args}') return resolvedRuleArgs;
+        if (token === '{cookies}') return '{cookies}';
         if (token === '{output}') return outputFilePath;
         if (token === '{url}') return url;
         return token;
       });
     } else if (typeof matchingRule.commandFormat === 'string') {
-      return parseFormatString(matchingRule.commandFormat, replacements);
+      formattedArgs = parseFormatString(matchingRule.commandFormat, replacements);
+    }
+
+    if (formattedArgs) {
+      return applyCookiesArgs(formattedArgs, cookiesFilePath);
     }
   }
 
@@ -379,6 +443,7 @@ export function getYtdlpDownloadArgs(url, outputFilePath) {
     args.push(...resolvedRuleArgs);
   }
 
-  args.push(url);
-  return args;
+  const resolvedArgs = applyCookiesArgs(args, cookiesFilePath);
+  resolvedArgs.push(url);
+  return resolvedArgs;
 }
