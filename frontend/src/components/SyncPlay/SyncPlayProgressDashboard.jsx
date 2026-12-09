@@ -62,7 +62,7 @@ export function SyncPlayProgressDashboard({
       flexDirection: 'column',
       alignItems: 'center',
       justifyContent: 'center',
-      background: '#0f0f10',
+      background: 'var(--syncplay-canvas-bg)',
       color: '#fff',
       padding: '20px 24px',
       zIndex: 20,

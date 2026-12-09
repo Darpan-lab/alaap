@@ -18,7 +18,7 @@ import { YtdlpConfigEditor } from './components/Admin/YtdlpConfigEditor';
 import { AlaapLogo } from './components/Brand/AlaapLogo';
 import './App.css';
 
-const APP_VERSION = '1.1.111';
+const APP_VERSION = '1.1.114';
 
 const EMOJI_CATEGORIES = [
   {
@@ -8294,7 +8294,7 @@ function App() {
                   </div>
                 ) : (
                   <div className="sync-play-player-stage">
-                    <div className="yt-player-container" style={{ position: 'relative', width: '100%', aspectRatio: '16/9', background: '#000', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <div className="yt-player-container" style={{ position: 'relative', width: '100%', aspectRatio: '16/9', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                     <div id="sync-play-yt-player" style={{ display: (syncPlayDownloadStatus !== 'completed' && !syncPlayVideoUrl) ? 'block' : 'none', width: '100%', height: '100%' }}></div>
                     
                     {syncPlayDownloadStatus === 'completed' && syncPlayVideoUrl && (
@@ -9264,7 +9264,7 @@ function App() {
                         flexDirection: 'column',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        background: '#0f0f10',
+                        background: 'var(--syncplay-canvas-bg)',
                         color: '#fff',
                         padding: '20px',
                         textAlign: 'center',

@@ -13,6 +13,7 @@
   --glass-border: rgba(236, 239, 233, 0.08);
   --glass-border-strong: rgba(236, 239, 233, 0.14);
   --glass-highlight: #222825;
+  --syncplay-canvas-bg: #050706;
   --own-bubble-bg: #192820;
   --own-bubble-text: #ecefe9;
   --glass-specular: none;
@@ -75,6 +76,7 @@
   --glass-border: rgba(238, 240, 245, 0.08);
   --glass-border-strong: rgba(238, 240, 245, 0.15);
   --glass-highlight: #1a1e28;
+  --syncplay-canvas-bg: #020306;
   --own-bubble-bg: #152138;
   --own-bubble-text: #eef0f5;
 

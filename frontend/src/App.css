@@ -3055,11 +3055,17 @@ select,
   position: relative;
   width: 100%;
   padding-top: 56.25%; /* 16:9 Aspect Ratio */
-  background: var(--bg-primary);
+  background: var(--syncplay-canvas-bg);
   border-radius: var(--radius-md);
   overflow: hidden;
   box-shadow: none;
   border: none;
+}
+
+.yt-player-container:fullscreen {
+  background: #000;
+  border: none;
+  border-radius: 0;
 }
 
 .yt-player-container iframe {
